@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Universal ComfyUI + Wan 2.2 / Qwen-Image installer (RunPod & Google Colab compatible)
+set -euo pipefail
+
+PRESET="${1:-wan}" # wan | qwen | all | none
+COMFYUI_DIR="${COMFYUI_DIR:-/workspace/ComfyUI}"
+MODELS_DIR="${COMFYUI_MODELS_DIR:-$COMFYUI_DIR/models}"
+
+echo "[Wan Studio] Installing ComfyUI into: $COMFYUI_DIR (preset=$PRESET)"
+
+if [ ! -d "$COMFYUI_DIR/.git" ]; then
+  git clone --depth 1 https://github.com/comfyanonymous/ComfyUI.git "$COMFYUI_DIR"
+else
+  git -C "$COMFYUI_DIR" pull --ff-only || true
+fi
+
+# Install ComfyUI-Manager for open node ecosystem inside native ComfyUI canvas
+MANAGER_DIR="$COMFYUI_DIR/custom_nodes/ComfyUI-Manager"
+if [ ! -d "$MANAGER_DIR" ]; then
+  git clone --depth 1 https://github.com/ltdrdata/ComfyUI-Manager.git "$MANAGER_DIR" || true
+fi
+
+python3 -m pip install -q --upgrade pip
+python3 -m pip install -q -r "$COMFYUI_DIR/requirements.txt" psutil
+
+mkdir -p "$MODELS_DIR/diffusion_models" "$MODELS_DIR/text_encoders" "$MODELS_DIR/vae" "$MODELS_DIR/loras"
+
+dl() {
+  local url="$1"
+  local dest="$2"
+  if [ -f "$dest" ] && [ "$(stat -c%s "$dest" 2>/dev/null || stat -f%z "$dest")" -gt 1048576 ]; then
+    echo "  [skip] $(basename "$dest") already exists"
+    return 0
+  fi
+  echo "  [download] $(basename "$dest") ..."
+  if command -v aria2c >/dev/null 2>&1; then
+    aria2c -x 8 -s 8 -k 1M --continue=true -d "$(dirname "$dest")" -o "$(basename "$dest")" "$url"
+  else
+    curl -L --fail --retry 3 -C - -o "$dest" "$url"
+  fi
+}
+
+if [ "$PRESET" = "wan" ] || [ "$PRESET" = "all" ]; then
+  echo "[Wan Studio] Downloading Wan 2.2 I2V 14B FP8 + LightX2V 4-step LoRAs (Public HF)..."
+  HF_WAN="https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files"
+  dl "$HF_WAN/diffusion_models/wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors" "$MODELS_DIR/diffusion_models/wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors"
+  dl "$HF_WAN/diffusion_models/wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors"  "$MODELS_DIR/diffusion_models/wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors"
+  dl "$HF_WAN/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors"               "$MODELS_DIR/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors"
+  dl "$HF_WAN/vae/wan_2.1_vae.safetensors"                                        "$MODELS_DIR/vae/wan_2.1_vae.safetensors"
+  dl "$HF_WAN/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors"    "$MODELS_DIR/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors"
+  dl "$HF_WAN/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors"     "$MODELS_DIR/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors"
+fi
+
+if [ "$PRESET" = "qwen" ] || [ "$PRESET" = "all" ]; then
+  echo "[Wan Studio] Downloading Qwen-Image FP8 + 4-step Lightning LoRA (Public HF)..."
+  HF_QWEN="https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files"
+  dl "$HF_QWEN/diffusion_models/qwen_image_fp8_e4m3fn.safetensors"     "$MODELS_DIR/diffusion_models/qwen_image_fp8_e4m3fn.safetensors"
+  dl "$HF_QWEN/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors"    "$MODELS_DIR/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors"
+  dl "$HF_QWEN/vae/qwen_image_vae.safetensors"                         "$MODELS_DIR/vae/qwen_image_vae.safetensors"
+  dl "https://huggingface.co/lightx2v/Qwen-Image-Lightning/resolve/main/Qwen-Image-Lightning-4steps-V2.0-bf16.safetensors" \
+     "$MODELS_DIR/loras/Qwen-Image-Lightning-4steps-V2.0-bf16.safetensors"
+fi
+
+echo "[Wan Studio] ComfyUI setup complete!"

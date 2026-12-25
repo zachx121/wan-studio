@@ -1,0 +1,126 @@
+"""Configuration and public HuggingFace model registry for Wan Studio."""
+import os
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+WEB_DIR = BASE_DIR / "web"
+WORKFLOWS_DIR = BASE_DIR / "workflows"
+
+# Runtime directories (auto-adapt to RunPod /workspace, Colab /content, or local)
+COMFYUI_DIR = Path(os.environ.get("COMFYUI_DIR", str(BASE_DIR / "comfyui_data"))).resolve()
+MODELS_DIR = Path(os.environ.get("COMFYUI_MODELS_DIR", str(COMFYUI_DIR / "models"))).resolve()
+OUTPUTS_DIR = Path(os.environ.get("STUDIO_OUTPUTS_DIR", str(COMFYUI_DIR / "output"))).resolve()
+INPUTS_DIR = Path(os.environ.get("STUDIO_INPUTS_DIR", str(COMFYUI_DIR / "input"))).resolve()
+
+STUDIO_HOST = os.environ.get("STUDIO_HOST", "0.0.0.0")
+STUDIO_PORT = int(os.environ.get("STUDIO_PORT", "7860"))
+
+# Internal ComfyUI API endpoint (for backend calls)
+COMFYUI_API_URL = os.environ.get("COMFYUI_API_URL", "http://127.0.0.1:8188").rstrip("/")
+# Public ComfyUI Canvas URL (for "Open ComfyUI Canvas" button in browser)
+COMFYUI_PUBLIC_URL = os.environ.get("COMFYUI_PUBLIC_URL", "http://127.0.0.1:8188").rstrip("/")
+
+# Optional Civitai token for gated/NSFW community LoRAs
+CIVITAI_API_TOKEN = os.environ.get("CIVITAI_API_TOKEN", "").strip()
+
+# Ensure local fallback directories exist
+for _d in (OUTPUTS_DIR, INPUTS_DIR, MODELS_DIR / "loras", MODELS_DIR / "diffusion_models", MODELS_DIR / "text_encoders", MODELS_DIR / "vae"):
+    try:
+        _d.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+
+
+# Verified public (no-login) HuggingFace model presets
+MODEL_PACKS = {
+    "wan22_i2v": {
+        "name": "Wan 2.2 I2V 14B FP8 + 4步加速套件",
+        "desc": "支持单图图生视频 (I2V) 与首尾帧过渡 (FLF2V)，含 High/Low Noise 14B FP8 + UMT5 + VAE + LightX2V 4步 LoRA",
+        "total_gb": 35.4,
+        "files": [
+            {
+                "subdir": "diffusion_models",
+                "filename": "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors",
+                "size_gb": 13.31,
+            },
+            {
+                "subdir": "diffusion_models",
+                "filename": "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors",
+                "size_gb": 13.31,
+            },
+            {
+                "subdir": "text_encoders",
+                "filename": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+                "size_gb": 6.27,
+            },
+            {
+                "subdir": "vae",
+                "filename": "wan_2.1_vae.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors",
+                "size_gb": 0.24,
+            },
+            {
+                "subdir": "loras",
+                "filename": "wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors",
+                "size_gb": 1.14,
+            },
+            {
+                "subdir": "loras",
+                "filename": "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors",
+                "size_gb": 1.14,
+            },
+        ],
+    },
+    "qwen_image": {
+        "name": "Qwen-Image FP8 文生图 + 4步加速套件",
+        "desc": "中英双语精准出图，适合先生成角色设定/服装/场景底图，再一键送入 Wan 2.2 首尾帧",
+        "total_gb": 28.8,
+        "files": [
+            {
+                "subdir": "diffusion_models",
+                "filename": "qwen_image_fp8_e4m3fn.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/diffusion_models/qwen_image_fp8_e4m3fn.safetensors",
+                "size_gb": 19.03,
+            },
+            {
+                "subdir": "text_encoders",
+                "filename": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors",
+                "size_gb": 8.74,
+            },
+            {
+                "subdir": "vae",
+                "filename": "qwen_image_vae.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/vae/qwen_image_vae.safetensors",
+                "size_gb": 0.24,
+            },
+            {
+                "subdir": "loras",
+                "filename": "Qwen-Image-Lightning-4steps-V2.0-bf16.safetensors",
+                "url": "https://huggingface.co/lightx2v/Qwen-Image-Lightning/resolve/main/Qwen-Image-Lightning-4steps-V2.0-bf16.safetensors",
+                "size_gb": 0.79,
+            },
+        ],
+    },
+}
+
+DEFAULT_WAN_MODELS = {
+    "high_noise_unet": "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors",
+    "low_noise_unet": "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors",
+    "text_encoder": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    "vae": "wan_2.1_vae.safetensors",
+    "lightning_high_lora": "wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors",
+    "lightning_low_lora": "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors",
+}
+
+DEFAULT_QWEN_MODELS = {
+    "unet": "qwen_image_fp8_e4m3fn.safetensors",
+    "text_encoder": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
+    "vae": "qwen_image_vae.safetensors",
+    "lightning_lora": "Qwen-Image-Lightning-4steps-V2.0-bf16.safetensors",
+}

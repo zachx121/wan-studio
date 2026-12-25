@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Wan Studio · 开放式 AI 资产生成工作台</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <!-- Top Navigation Bar -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-mark">✦</span>
+        <span class="brand-name">Wan Studio</span>
+        <span class="brand-tag">ComfyUI</span>
+      </div>
+      <nav class="nav-tabs" id="navTabs">
+        <button class="nav-tab active" data-tab="i2v">🎬 图生视频 · Wan 2.2</button>
+        <button class="nav-tab" data-tab="t2i">🎨 文生图 · Qwen-Image</button>
+        <button class="nav-tab" data-tab="assets">🗂️ 资产库</button>
+        <button class="nav-tab" data-tab="models">🎛️ 模型 &amp; LoRA</button>
+        <button class="nav-tab" data-tab="workflow">🧩 开放工作流</button>
+      </nav>
+    </div>
+
+    <div class="topbar-right">
+      <div class="engine-badge" id="engineBadge" title="底层 ComfyUI 引擎连接状态">
+        <span class="dot offline" id="engineDot"></span>
+        <span id="engineText">检查引擎...</span>
+      </div>
+
+      <div class="telemetry-wrap">
+        <button class="telemetry-pill" id="telemetryToggle" type="button">
+          ⚡ <span id="pillGpu">GPU --%</span> · <span id="pillCpu">CPU --%</span> ▾
+        </button>
+        <div class="telemetry-popover hidden" id="telemetryPopover">
+          <div class="tp-head">
+            <strong id="tpGpuName">GPU Monitor</strong>
+            <span class="muted">过去 30 分钟</span>
+          </div>
+          <div class="tp-stats">
+            <div><span class="dot-c gpu"></span>GPU <b id="tpGpuNow">--%</b> <small>(峰值 <span id="tpGpuPeak">--%</span>)</small></div>
+            <div><span class="dot-c cpu"></span>CPU <b id="tpCpuNow">--%</b> <small>(峰值 <span id="tpCpuPeak">--%</span>)</small></div>
+            <div>VRAM <b id="tpVram">-- / -- GB</b></div>
+          </div>
+          <svg id="telemetrySvg" viewBox="0 0 320 100" preserveAspectRatio="none"></svg>
+        </div>
+      </div>
+
+      <a class="comfy-btn" id="openComfyBtn" href="http://127.0.0.1:8188" target="_blank" rel="noopener">
+        🧩 原生 ComfyUI 画布 ↗
+      </a>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="workspace">
+
+    <!-- ==================== TAB 1: WAN 2.2 I2V / FLF2V ==================== -->
+    <section class="tab-panel active" id="panel-i2v">
+      <aside class="panel-sidebar">
+        <div class="section-head">
+          <h3>参考图输入</h3>
+          <span class="mode-chip" id="i2vModeChip">单图 I2V</span>
+        </div>
+
+        <div class="dual-upload">
+          <div class="upload-slot" id="startSlot">
+            <input type="file" id="startFileInput" accept="image/*" hidden />
+            <div class="upload-placeholder" id="startPlaceholder">
+              <div class="up-icon">🖼️</div>
+              <div class="up-title">首帧参考图 (必填)</div>
+              <div class="up-sub">点击上传 / 拖入 / 从文生图送入</div>
+            </div>
+            <img id="startPreview" class="slot-preview hidden" alt="Start Frame" />
+            <button class="slot-clear hidden" id="clearStartBtn" title="清除首帧">×</button>
+          </div>
+
+          <div class="upload-slot" id="endSlot">
+            <input type="file" id="endFileInput" accept="image/*" hidden />
+            <div class="upload-placeholder" id="endPlaceholder">
+              <div class="up-icon">🎞️</div>
+              <div class="up-title">尾帧参考图 (可选)</div>
+              <div class="up-sub">上传后自动切换首尾帧过渡</div>
+            </div>
+            <img id="endPreview" class="slot-preview hidden" alt="End Frame" />
+            <button class="slot-clear hidden" id="clearEndBtn" title="清除尾帧">×</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>动作与运镜提示词 (中/英均可)</label>
+          <textarea id="i2vPrompt" rows="3" placeholder="例如：女孩缓慢转身微笑，长发随风轻轻飘动，电影级光影，镜头缓缓推进..."></textarea>
+        </div>
+
+        <details class="fold">
+          <summary>负向提示词 (默认已内置 Wan 2.2 优化负向词)</summary>
+          <textarea id="i2vNegPrompt" rows="2" placeholder="留空则使用内置通用高质量负向词"></textarea>
+        </details>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label>分辨率预设</label>
+            <select id="i2vRes">
+              <option value="832x480">832 × 480 (16:9 极速)</option>
+              <option value="480x832">480 × 832 (9:16 竖屏)</option>
+              <option value="1280x720">1280 × 720 (720p HD)</option>
+              <option value="720x1280">720 × 1280 (竖屏 HD)</option>
+              <option value="768x768">768 × 768 (1:1 方形)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>时长 / 帧数 (16fps)</label>
+            <select id="i2vLength">
+              <option value="49">49 帧 (约 3 秒)</option>
+              <option value="65">65 帧 (约 4 秒)</option>
+              <option value="81" selected>81 帧 (约 5 秒)</option>
+              <option value="97">97 帧 (约 6 秒)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="switch-card">
+          <div>
+            <div class="sw-title">⚡ LightX2V 4步极速模式</div>
+            <div class="sw-sub">关闭则使用 20 步标准双阶段 MoE 精绘</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="i2vLightning" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="lora-box">
+          <div class="section-head">
+            <label>自定义 LoRA 栈 (可叠加多条)</label>
+            <button class="btn-xs" id="addI2vLoraBtn" type="button">+ 添加 LoRA</button>
+          </div>
+          <div id="i2vLoraList" class="lora-list"></div>
+        </div>
+
+        <details class="fold">
+          <summary>高级采样参数 (Steps / CFG / Shift / Seed)</summary>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label>Steps (留空自动)</label>
+              <input type="number" id="i2vSteps" placeholder="4 或 20" min="1" max="60" />
+            </div>
+            <div class="form-group">
+              <label>CFG (留空自动)</label>
+              <input type="number" id="i2vCfg" placeholder="1.0 或 3.5" step="0.1" min="0.5" max="15" />
+            </div>
+          </div>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label>SD3 Shift</label>
+              <input type="number" id="i2vShift" value="5.0" step="0.5" min="1" max="15" />
+            </div>
+            <div class="form-group">
+              <label>随机种子 (-1 随机)</label>
+              <input type="number" id="i2vSeed" value="-1" />
+            </div>
+          </div>
+        </details>
+
+        <div class="action-bar">
+          <button class="btn-primary" id="runI2vBtn" type="button">🎬 生成视频</button>
+          <button class="btn-ghost" id="i2vToJsonBtn" type="button" title="导出当前参数为 ComfyUI JSON 到开放工作流">JSON</button>
+          <button class="btn-danger hidden" id="interruptI2vBtn" type="button">中断</button>
+        </div>
+      </aside>
+
+      <div class="panel-stage">
+        <div class="stage-status hidden" id="i2vStatusBox">
+          <div class="spinner"></div>
+          <span id="i2vStatusText">正在提交任务...</span>
+        </div>
+
+        <div class="stage-viewer" id="i2vViewer">
+          <div class="empty-state">
+            <div class="empty-icon">🎬</div>
+            <h3>Wan 2.2 图生视频 / 首尾帧工作区</h3>
+            <p>左侧上传首帧参考图（或从「文生图」一键送入），输入动作描述即可生成高质量动态视频。上传尾帧将自动切换至 <code>WanFirstLastFrameToVideo</code> 首尾帧模式。</p>
+          </div>
+        </div>
+
+        <div class="recent-strip">
+          <div class="strip-head">
+            <span>最近生成的视频</span>
+            <button class="btn-link" onclick="switchTab('assets')">查看全部资产 →</button>
+          </div>
+          <div class="strip-grid" id="i2vRecentGrid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: QWEN-IMAGE T2I ==================== -->
+    <section class="tab-panel" id="panel-t2i">
+      <aside class="panel-sidebar">
+        <div class="section-head">
+          <h3>Qwen-Image 文生图</h3>
+          <span class="mode-chip">FP8 · 中英双语</span>
+        </div>
+
+        <div class="form-group">
+          <label>画面与角色描述 (Prompt)</label>
+          <textarea id="t2iPrompt" rows="4" placeholder="例如：电影级写实人像，一位身穿黑色机能风夹克的亚洲女性站在霓虹雨夜的东京街头，浅景深，35mm 镜头，皮肤质感真实..."></textarea>
+        </div>
+
+        <details class="fold">
+          <summary>负向提示词 (可选)</summary>
+          <textarea id="t2iNegPrompt" rows="2" placeholder="低质量，模糊，多余手指，畸形..."></textarea>
+        </details>
+
+        <div class="form-group">
+          <label>画幅预设</label>
+          <div class="preset-pills" id="t2iResPills">
+            <button type="button" class="pill active" data-w="896" data-h="1152">3:4 角色立绘 (896×1152)</button>
+            <button type="button" class="pill" data-w="768" data-h="1344">9:16 竖屏 (768×1344)</button>
+            <button type="button" class="pill" data-w="1344" data-h="768">16:9 宽屏 (1344×768)</button>
+            <button type="button" class="pill" data-w="1024" data-h="1024">1:1 头像 (1024×1024)</button>
+          </div>
+        </div>
+
+        <div class="switch-card">
+          <div>
+            <div class="sw-title">⚡ 4步 Lightning 极速出图</div>
+            <div class="sw-sub">关闭则使用 24 步精绘</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="t2iLightning" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="lora-box">
+          <div class="section-head">
+            <label>自定义 LoRA 栈</label>
+            <button class="btn-xs" id="addT2iLoraBtn" type="button">+ 添加 LoRA</button>
+          </div>
+          <div id="t2iLoraList" class="lora-list"></div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label>生成张数</label>
+            <select id="t2iBatch">
+              <option value="1" selected>1 张</option>
+              <option value="2">2 张</option>
+              <option value="4">4 张</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>随机种子 (-1 随机)</label>
+            <input type="number" id="t2iSeed" value="-1" />
+          </div>
+        </div>
+
+        <div class="action-bar">
+          <button class="btn-primary" id="runT2iBtn" type="button">✨ 生成角色 / 场景图</button>
+          <button class="btn-ghost" id="t2iToJsonBtn" type="button" title="导出为 ComfyUI JSON">JSON</button>
+        </div>
+      </aside>
+
+      <div class="panel-stage">
+        <div class="stage-status hidden" id="t2iStatusBox">
+          <div class="spinner"></div>
+          <span id="t2iStatusText">正在生成图片...</span>
+        </div>
+
+        <div class="stage-viewer" id="t2iViewer">
+          <div class="empty-state">
+            <div class="empty-icon">🎨</div>
+            <h3>Qwen-Image 角色与场景底图工坊</h3>
+            <p>生成的人物图和场景图可一键 <strong>「设为 Wan 2.2 首帧 / 尾帧」</strong>，无缝串联「文生图 → 图生视频」创作流。</p>
+          </div>
+        </div>
+
+        <div class="recent-strip">
+          <div class="strip-head">
+            <span>最近生成的图片</span>
+            <button class="btn-link" onclick="switchTab('assets')">查看全部资产 →</button>
+          </div>
+          <div class="strip-grid" id="t2iRecentGrid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: ASSET LIBRARY ==================== -->
+    <section class="tab-panel" id="panel-assets">
+      <div class="assets-layout">
+        <div class="assets-toolbar">
+          <div class="toolbar-left">
+            <div class="seg-ctrl">
+              <button class="seg active" data-cat="outputs">生成作品 (outputs)</button>
+              <button class="seg" data-cat="inputs">上传素材 (inputs)</button>
+            </div>
+            <select id="assetFolderSelect"></select>
+            <div class="inline-form">
+              <input type="text" id="newFolderInput" placeholder="新文件夹名..." />
+              <button class="btn-ghost" id="createFolderBtn" type="button">+ 新建</button>
+            </div>
+          </div>
+          <button class="btn-ghost" id="refreshAssetsBtn" type="button">↻ 刷新</button>
+        </div>
+
+        <div class="assets-body">
+          <div class="assets-grid" id="assetsGrid"></div>
+          <aside class="asset-inspector" id="assetInspector">
+            <div class="empty-state small">
+              <p>点击左侧任意图片或视频进行预览与管理</p>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: MODELS & LORA HUB ==================== -->
+    <section class="tab-panel" id="panel-models">
+      <div class="models-layout">
+        <div class="packs-grid" id="packsGrid"></div>
+
+        <div class="card">
+          <div class="section-head">
+            <h3>📥 开放模型 / LoRA 下载器 (HuggingFace &amp; Civitai)</h3>
+            <span class="muted">直接后台下载到 ComfyUI/models/ 对应目录，无需重启</span>
+          </div>
+          <div class="dl-form">
+            <input type="text" id="dlUrl" placeholder="粘贴模型直链 (HuggingFace resolve 链接 或 Civitai /api/download/models/... 链接)" />
+            <select id="dlSubdir">
+              <option value="loras">models/loras (LoRA)</option>
+              <option value="diffusion_models">models/diffusion_models (底模)</option>
+              <option value="text_encoders">models/text_encoders</option>
+              <option value="vae">models/vae</option>
+            </select>
+            <input type="text" id="dlFilename" placeholder="文件名 (留空自动识别)" />
+            <input type="password" id="dlToken" placeholder="Civitai Token (可选，HF 免填)" />
+            <button class="btn-primary" id="startDlBtn" type="button">开始下载</button>
+          </div>
+          <div id="dlTasksList" class="dl-tasks"></div>
+        </div>
+
+        <div class="card">
+          <div class="section-head">
+            <h3>📦 当前已安装模型与 LoRA</h3>
+            <button class="btn-ghost" id="refreshModelsBtn" type="button">↻ 刷新扫描</button>
+          </div>
+          <div class="installed-grid" id="installedModelsGrid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 5: OPEN WORKFLOW RUNNER ==================== -->
+    <section class="tab-panel" id="panel-workflow">
+      <div class="wf-layout">
+        <aside class="panel-sidebar">
+          <div class="section-head">
+            <h3>预置 API 工作流模板</h3>
+          </div>
+          <p class="muted" style="margin-bottom:12px;">这里展示所有现成 ComfyUI 工作流的底层 API JSON。你可以直接修改节点参数提交执行，或点击右上角进入<strong>原生 ComfyUI 画布</strong>可视化连线。</p>
+          <div id="wfTemplateList" class="wf-list"></div>
+          <div class="form-group" style="margin-top:16px;">
+            <label>从本地导入 JSON 文件</label>
+            <input type="file" id="wfFileInput" accept=".json" />
+          </div>
+          <div class="action-bar" style="margin-top:auto;">
+            <button class="btn-primary" id="runCustomWfBtn" type="button">▶️ 提交当前 JSON 执行</button>
+            <button class="btn-ghost" id="downloadWfBtn" type="button">下载 JSON</button>
+          </div>
+        </aside>
+        <div class="wf-editor-wrap">
+          <textarea id="wfJsonEditor" spellcheck="false" placeholder="选择左侧模板或粘贴 ComfyUI API JSON..."></textarea>
+          <div class="wf-result hidden" id="wfResultBox"></div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

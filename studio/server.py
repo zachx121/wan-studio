@@ -1,0 +1,308 @@
+"""Wan Studio HTTP server (zero external web framework dependencies)."""
+import json
+import mimetypes
+import os
+import urllib.parse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict
+
+from . import assets, comfy_client, config, downloader, telemetry, workflows
+
+
+class WanStudioHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        # Quiet noisy polling logs
+        if args and any(p in str(args[0]) for p in ("/api/telemetry", "/api/job/", "/api/status")):
+            return
+        super().log_message(format, *args)
+
+    def _send_json(self, data: Any, status: int = 200):
+        raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _send_bytes(self, data: bytes, content_type: str, status: int = 200):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _read_json(self) -> Dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(length)
+        return json.loads(raw.decode("utf-8"))
+
+    def _serve_file_with_range(self, file_path: Path, content_type: str):
+        size = file_path.stat().st_size
+        range_header = self.headers.get("Range")
+        if range_header and range_header.startswith("bytes="):
+            try:
+                spec = range_header.replace("bytes=", "").split(",")[0]
+                start_s, end_s = spec.split("-")
+                start = int(start_s) if start_s else 0
+                end = int(end_s) if end_s else size - 1
+                end = min(end, size - 1)
+                if start > end or start >= size:
+                    self.send_error(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                    return
+                chunk_len = end - start + 1
+                self.send_response(HTTPStatus.PARTIAL_CONTENT)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.send_header("Content-Length", str(chunk_len))
+                self.end_headers()
+                with open(file_path, "rb") as fp:
+                    fp.seek(start)
+                    remaining = chunk_len
+                    while remaining > 0:
+                        buf = fp.read(min(65536, remaining))
+                        if not buf:
+                            break
+                        self.wfile.write(buf)
+                        remaining -= len(buf)
+                return
+            except Exception:
+                pass
+
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(size))
+        self.end_headers()
+        with open(file_path, "rb") as fp:
+            while True:
+                buf = fp.read(65536)
+                if not buf:
+                    break
+                self.wfile.write(buf)
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        try:
+            if path == "/api/status":
+                health = comfy_client.client.health()
+                return self._send_json(
+                    {
+                        "comfy": health,
+                        "comfy_public_url": config.COMFYUI_PUBLIC_URL,
+                        "models_dir": str(config.MODELS_DIR),
+                        "outputs_dir": str(config.OUTPUTS_DIR),
+                    }
+                )
+
+            if path == "/api/telemetry":
+                return self._send_json(telemetry.monitor.snapshot())
+
+            if path == "/api/models":
+                installed = comfy_client.client.scan_local_models()
+                packs_status = {}
+                for pid, pack in config.MODEL_PACKS.items():
+                    files_state = []
+                    installed_cnt = 0
+                    for f in pack["files"]:
+                        p = config.MODELS_DIR / f["subdir"] / f["filename"]
+                        ok = p.is_file() and p.stat().st_size > 1024 * 1024
+                        if ok:
+                            installed_cnt += 1
+                        files_state.append({**f, "installed": ok})
+                    packs_status[pid] = {
+                        "name": pack["name"],
+                        "desc": pack["desc"],
+                        "total_gb": pack["total_gb"],
+                        "installed_count": installed_cnt,
+                        "total_count": len(pack["files"]),
+                        "files": files_state,
+                    }
+                return self._send_json(
+                    {
+                        "installed": installed,
+                        "packs": packs_status,
+                        "downloads": downloader.downloader.list_tasks(),
+                    }
+                )
+
+            if path == "/api/assets":
+                category = qs.get("category", ["outputs"])[0]
+                folder = qs.get("folder", [""])[0]
+                return self._send_json(assets.list_assets(category, folder))
+
+            if path.startswith("/api/media/"):
+                rest = urllib.parse.unquote(path[len("/api/media/") :])
+                parts = rest.split("/", 1)
+                if len(parts) != 2:
+                    return self.send_error(HTTPStatus.NOT_FOUND)
+                file_path, mime = assets.resolve_media_path(parts[0], parts[1])
+                if not file_path:
+                    return self.send_error(HTTPStatus.NOT_FOUND)
+                return self._serve_file_with_range(file_path, mime)
+
+            if path == "/api/comfy-view":
+                data, mime = comfy_client.client.proxy_view(parsed.query)
+                return self._send_bytes(data, mime)
+
+            if path.startswith("/api/job/"):
+                pid = path[len("/api/job/") :]
+                return self._send_json(comfy_client.client.get_job_status(pid))
+
+            if path == "/api/workflow-templates":
+                templates = []
+                if config.WORKFLOWS_DIR.exists():
+                    for p in sorted(config.WORKFLOWS_DIR.glob("*.json")):
+                        templates.append({"name": p.name, "content": json.loads(p.read_text("utf-8"))})
+                return self._send_json({"templates": templates})
+
+            # Static frontend files
+            rel = "index.html" if path in ("/", "") else path.lstrip("/")
+            static_path = (config.WEB_DIR / rel).resolve()
+            if not str(static_path).startswith(str(config.WEB_DIR.resolve())) or not static_path.is_file():
+                return self.send_error(HTTPStatus.NOT_FOUND)
+            mime, _ = mimetypes.guess_type(str(static_path))
+            return self._send_bytes(static_path.read_bytes(), mime or "application/octet-stream")
+
+        except Exception as e:
+            return self._send_json({"ok": False, "error": str(e)}, status=500)
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        try:
+            if path == "/api/upload":
+                filename = urllib.parse.unquote(self.headers.get("X-Filename", "upload.png"))
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                if length <= 0 or length > 200 * 1024 * 1024:
+                    return self._send_json({"ok": False, "error": "Invalid file size"}, status=400)
+                data = self.rfile.read(length)
+                res = comfy_client.client.upload_image(data, filename)
+                return self._send_json({"ok": True, **res})
+
+            body = self._read_json()
+
+            if path == "/api/use-asset":
+                res = comfy_client.client.copy_asset_to_comfy_input(body["category"], body["rel_path"])
+                return self._send_json({"ok": True, **res})
+
+            if path == "/api/generate/t2i":
+                wf = workflows.build_qwen_t2i_workflow(
+                    positive_prompt=body.get("prompt", ""),
+                    negative_prompt=body.get("negative_prompt", ""),
+                    width=int(body.get("width", 896)),
+                    height=int(body.get("height", 1152)),
+                    use_lightning=bool(body.get("use_lightning", True)),
+                    steps=body.get("steps"),
+                    cfg=body.get("cfg"),
+                    shift=float(body.get("shift", 3.1)),
+                    seed=body.get("seed"),
+                    batch_size=int(body.get("batch_size", 1)),
+                    loras=body.get("loras", []),
+                    filename_prefix=body.get("filename_prefix", "qwen/Qwen_T2I"),
+                )
+                if body.get("dry_run"):
+                    return self._send_json({"ok": True, "workflow": wf})
+                res = comfy_client.client.queue_prompt(wf)
+                res["workflow"] = wf
+                return self._send_json(res, status=200 if res.get("ok") else 502)
+
+            if path == "/api/generate/i2v":
+                start_image = body.get("start_image", "").strip()
+                if not start_image:
+                    return self._send_json({"ok": False, "error": "请先上传或选择首帧参考图"}, status=400)
+                end_image = (body.get("end_image") or "").strip() or None
+                wf = workflows.build_wan22_i2v_workflow(
+                    start_image=start_image,
+                    end_image=end_image,
+                    positive_prompt=body.get("prompt", ""),
+                    negative_prompt=body.get("negative_prompt", ""),
+                    width=int(body.get("width", 832)),
+                    height=int(body.get("height", 480)),
+                    length=int(body.get("length", 81)),
+                    fps=int(body.get("fps", 16)),
+                    use_lightning=bool(body.get("use_lightning", True)),
+                    steps=body.get("steps"),
+                    cfg=body.get("cfg"),
+                    shift=float(body.get("shift", 5.0)),
+                    seed=body.get("seed"),
+                    loras=body.get("loras", []),
+                    filename_prefix=body.get("filename_prefix", "wan22/Wan22_FLF2V" if end_image else "wan22/Wan22_I2V"),
+                )
+                if body.get("dry_run"):
+                    return self._send_json({"ok": True, "workflow": wf})
+                res = comfy_client.client.queue_prompt(wf)
+                res["workflow"] = wf
+                return self._send_json(res, status=200 if res.get("ok") else 502)
+
+            if path == "/api/generate/custom":
+                wf = body.get("workflow")
+                if not isinstance(wf, dict):
+                    return self._send_json({"ok": False, "error": "workflow 必须是 ComfyUI API JSON 对象"}, status=400)
+                res = comfy_client.client.queue_prompt(wf)
+                return self._send_json(res, status=200 if res.get("ok") else 502)
+
+            if path == "/api/interrupt":
+                return self._send_json(comfy_client.client.interrupt())
+
+            if path == "/api/assets/folder":
+                folder = assets.create_folder(body.get("category", "outputs"), body.get("name", ""))
+                return self._send_json({"ok": True, "folder": folder})
+
+            if path == "/api/assets/delete":
+                assets.delete_asset(body["category"], body["rel_path"])
+                return self._send_json({"ok": True})
+
+            if path == "/api/assets/move":
+                rel = assets.move_asset(body["category"], body["rel_path"], body.get("target_folder", ""))
+                return self._send_json({"ok": True, "rel_path": rel})
+
+            if path == "/api/assets/rename":
+                rel = assets.rename_asset(body["category"], body["rel_path"], body["new_name"])
+                return self._send_json({"ok": True, "rel_path": rel})
+
+            if path == "/api/models/download":
+                task = downloader.downloader.start_download(
+                    url=body.get("url", ""),
+                    subdir=body.get("subdir", "loras"),
+                    filename=body.get("filename", ""),
+                    civitai_token=body.get("civitai_token", ""),
+                )
+                return self._send_json({"ok": True, "task": task})
+
+            if path == "/api/models/download-pack":
+                tasks = downloader.downloader.start_pack_download(body.get("pack_id", ""))
+                return self._send_json({"ok": True, "tasks": tasks})
+
+            return self._send_json({"ok": False, "error": f"Unknown endpoint: {path}"}, status=404)
+
+        except Exception as e:
+            return self._send_json({"ok": False, "error": str(e)}, status=400)
+
+
+def main():
+    telemetry.monitor.start()
+    server = ThreadingHTTPServer((config.STUDIO_HOST, config.STUDIO_PORT), WanStudioHandler)
+    print(f"[Wan Studio] Listening on http://{config.STUDIO_HOST}:{config.STUDIO_PORT}", flush=True)
+    print(f"[Wan Studio] ComfyUI API: {config.COMFYUI_API_URL} | Public Canvas: {config.COMFYUI_PUBLIC_URL}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
