@@ -21,7 +21,11 @@ if [ ! -d "$MANAGER_DIR" ]; then
 fi
 
 python3 -m pip install -q --upgrade pip
-python3 -m pip install -q -r "$COMFYUI_DIR/requirements.txt" psutil
+PIP_EXTRA_ARGS=()
+if [ -n "${PIP_WHEEL_CACHE:-}" ] && [ -d "${PIP_WHEEL_CACHE}" ]; then
+  PIP_EXTRA_ARGS+=(--find-links "${PIP_WHEEL_CACHE}")
+fi
+python3 -m pip install -q "${PIP_EXTRA_ARGS[@]}" -r "$COMFYUI_DIR/requirements.txt" psutil
 
 mkdir -p "$MODELS_DIR/diffusion_models" "$MODELS_DIR/text_encoders" "$MODELS_DIR/vae" "$MODELS_DIR/loras"
 

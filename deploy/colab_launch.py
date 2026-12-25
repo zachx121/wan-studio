@@ -1,12 +1,15 @@
 """Google Colab one-shot launcher for Wan Studio (:7860) + Native ComfyUI (:8188).
 
 Features:
-- Persists outputs, inputs, and LoRAs in Google Drive (/content/drive/MyDrive/wan_studio_cache)
+- Reuses pre-synced models, ComfyUI snapshot, pip wheels, and cloudflared from Google Drive
+  (/content/drive/MyDrive/wan_studio_cache) to avoid wasting GPU compute units on downloads
+- Persists outputs, inputs, and all model/LoRA folders in Google Drive
 - Auto-arms a safety auto-shutdown timer (default 3 hours) via google.colab.runtime.unassign()
 - Exposes BOTH Wan Studio and Native ComfyUI Canvas via Cloudflare Quick Tunnels (zero signup)
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -17,7 +20,8 @@ AUTO_STOP_HOURS = float(os.environ.get("AUTO_STOP_HOURS", "3"))
 MODEL_PRESET = os.environ.get("MODEL_PRESET", "wan")  # wan | qwen | all | none
 REPO_DIR = Path(os.environ.get("WAN_STUDIO_DIR", "/content/wan-studio"))
 COMFYUI_DIR = Path(os.environ.get("COMFYUI_DIR", "/content/ComfyUI"))
-DRIVE_CACHE = Path("/content/drive/MyDrive/wan_studio_cache")
+DRIVE_CACHE = Path(os.environ.get("WAN_DRIVE_CACHE", "/content/drive/MyDrive/wan_studio_cache"))
+MODEL_SUBDIRS = ("diffusion_models", "text_encoders", "vae", "loras", "checkpoints")
 
 
 def arm_auto_shutdown(hours: float):
@@ -37,47 +41,85 @@ def arm_auto_shutdown(hours: float):
     print(f"[Wan Studio] Auto-shutdown armed for {hours}h.", flush=True)
 
 
+def drive_mounted() -> bool:
+    return Path("/content/drive/MyDrive").exists()
+
+
+def restore_comfyui_snapshot():
+    """Unpack cached ComfyUI + ComfyUI-Manager tarball from Drive if available."""
+    if (COMFYUI_DIR / "main.py").exists():
+        return
+    tarball = DRIVE_CACHE / "deps" / "ComfyUI.tar.gz"
+    if drive_mounted() and tarball.is_file():
+        print(f"[Wan Studio] Restoring ComfyUI snapshot from {tarball}...", flush=True)
+        COMFYUI_DIR.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["tar", "-xzf", str(tarball), "-C", str(COMFYUI_DIR.parent)], check=True)
+
+
 def setup_drive_links():
-    if not Path("/content/drive/MyDrive").exists():
+    if not drive_mounted():
         print("[Wan Studio] Google Drive not mounted; using ephemeral /content storage.", flush=True)
         return
-    for sub in ("outputs", "inputs", "loras"):
-        (DRIVE_CACHE / sub).mkdir(parents=True, exist_ok=True)
 
-    # Link outputs, inputs, and user loras to Drive so assets & LoRAs persist across sessions
+    for sub in ("outputs", "inputs"):
+        (DRIVE_CACHE / sub).mkdir(parents=True, exist_ok=True)
+    for msub in MODEL_SUBDIRS:
+        (DRIVE_CACHE / "models" / msub).mkdir(parents=True, exist_ok=True)
+
+    # Link outputs, inputs, and all model folders to Drive BEFORE install_comfyui.sh runs
+    # so pre-downloaded weights are immediately recognized and skipped.
     link_map = [
         (COMFYUI_DIR / "output", DRIVE_CACHE / "outputs"),
         (COMFYUI_DIR / "input", DRIVE_CACHE / "inputs"),
-        (COMFYUI_DIR / "models" / "loras", DRIVE_CACHE / "loras"),
     ]
+    for msub in MODEL_SUBDIRS:
+        link_map.append((COMFYUI_DIR / "models" / msub, DRIVE_CACHE / "models" / msub))
+
     for dst, src in link_map:
         dst.parent.mkdir(parents=True, exist_ok=True)
         if dst.is_symlink():
+            if dst.resolve() == src.resolve():
+                continue
             dst.unlink()
         elif dst.exists():
-            subprocess.run(["rm", "-rf", str(dst)], check=False)
+            # Move any non-conflicting files into Drive before replacing with symlink
+            for item in dst.iterdir():
+                target = src / item.name
+                if not target.exists():
+                    shutil.move(str(item), str(target))
+            shutil.rmtree(dst, ignore_errors=True)
         dst.symlink_to(src)
-    print(f"[Wan Studio] Linked outputs/inputs/loras -> {DRIVE_CACHE}", flush=True)
+
+    print(f"[Wan Studio] Linked models/outputs/inputs -> {DRIVE_CACHE}", flush=True)
 
 
 def ensure_cloudflared() -> str:
     bin_path = Path("/usr/local/bin/cloudflared")
-    if not bin_path.exists():
-        print("[Wan Studio] Installing cloudflared...", flush=True)
-        subprocess.run(
-            [
-                "curl", "-fsSL",
-                "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64",
-                "-o", str(bin_path),
-            ],
-            check=True,
-        )
+    if bin_path.exists():
+        return str(bin_path)
+
+    cached_bin = DRIVE_CACHE / "deps" / "cloudflared-linux-amd64"
+    if drive_mounted() and cached_bin.is_file():
+        print(f"[Wan Studio] Restoring cloudflared from {cached_bin}...", flush=True)
+        shutil.copy2(cached_bin, bin_path)
         bin_path.chmod(0o755)
+        return str(bin_path)
+
+    print("[Wan Studio] Installing cloudflared...", flush=True)
+    subprocess.run(
+        [
+            "curl", "-fsSL",
+            "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64",
+            "-o", str(bin_path),
+        ],
+        check=True,
+    )
+    bin_path.chmod(0o755)
     return str(bin_path)
 
 
 def start_tunnel(cloudflared_bin: str, port: int, log_path: str) -> str:
-    proc = subprocess.Popen(
+    subprocess.Popen(
         [cloudflared_bin, "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"],
         stdout=open(log_path, "w"),
         stderr=subprocess.STDOUT,
@@ -98,13 +140,21 @@ def start_tunnel(cloudflared_bin: str, port: int, log_path: str) -> str:
 def main():
     arm_auto_shutdown(AUTO_STOP_HOURS)
 
-    # 1. Install ComfyUI & models
+    # 1. Restore cached ComfyUI snapshot & link Drive models/outputs/inputs BEFORE install
+    restore_comfyui_snapshot()
+    setup_drive_links()
+
+    # 2. Install/verify ComfyUI dependencies & any missing models
     env = os.environ.copy()
     env["COMFYUI_DIR"] = str(COMFYUI_DIR)
     env["COMFYUI_MODELS_DIR"] = str(COMFYUI_DIR / "models")
+    wheel_cache = DRIVE_CACHE / "deps" / "pip_wheels"
+    if drive_mounted() and wheel_cache.is_dir():
+        env["PIP_WHEEL_CACHE"] = str(wheel_cache)
+
     subprocess.run(["bash", str(REPO_DIR / "deploy" / "install_comfyui.sh"), MODEL_PRESET], env=env, check=True)
 
-    # 2. Link Drive cache for outputs/inputs/loras
+    # Ensure Drive links remain intact after install
     setup_drive_links()
 
     # 3. Start ComfyUI (:8188)
@@ -138,6 +188,7 @@ def main():
     print("=" * 64, flush=True)
     print(f"  Wan Studio URL:     {studio_public_url}", flush=True)
     print(f"  ComfyUI Canvas URL: {comfy_public_url}", flush=True)
+    print(f"  Drive Cache:        {DRIVE_CACHE if drive_mounted() else 'disabled'}", flush=True)
     print(f"  Auto-stop timer:    {AUTO_STOP_HOURS}h", flush=True)
     print("=" * 64, flush=True)
 
