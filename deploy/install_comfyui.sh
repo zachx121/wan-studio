@@ -25,7 +25,15 @@ PIP_EXTRA_ARGS=()
 if [ -n "${PIP_WHEEL_CACHE:-}" ] && [ -d "${PIP_WHEEL_CACHE}" ]; then
   PIP_EXTRA_ARGS+=(--find-links "${PIP_WHEEL_CACHE}")
 fi
-python3 -m pip install -q "${PIP_EXTRA_ARGS[@]}" -r "$COMFYUI_DIR/requirements.txt" psutil
+
+# Preserve pre-installed CUDA PyTorch on Colab / RunPod to avoid slow 2.5GB re-downloads or CUDA mismatch
+if python3 -c "import torch; assert torch.cuda.is_available()" 2>/dev/null; then
+  echo "[Wan Studio] Preserving pre-installed CUDA PyTorch..."
+  grep -viE '^(torch|torchvision|torchaudio|triton|nvidia-)([ =<>!~]|$)' "$COMFYUI_DIR/requirements.txt" > /tmp/comfy_reqs_no_torch.txt
+  python3 -m pip install -q "${PIP_EXTRA_ARGS[@]}" -r /tmp/comfy_reqs_no_torch.txt psutil
+else
+  python3 -m pip install -q "${PIP_EXTRA_ARGS[@]}" -r "$COMFYUI_DIR/requirements.txt" psutil
+fi
 
 mkdir -p "$MODELS_DIR/diffusion_models" "$MODELS_DIR/text_encoders" "$MODELS_DIR/vae" "$MODELS_DIR/loras"
 

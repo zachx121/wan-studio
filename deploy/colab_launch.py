@@ -157,12 +157,37 @@ def main():
     # Ensure Drive links remain intact after install
     setup_drive_links()
 
-    # 3. Start ComfyUI (:8188)
+    # 3. Start ComfyUI (:8188) and wait until ready
+    comfy_args = [
+        sys.executable, str(COMFYUI_DIR / "main.py"),
+        "--listen", "127.0.0.1", "--port", "8188", "--enable-cors-header", "*",
+    ]
+    if os.environ.get("COMFYUI_EXTRA_ARGS"):
+        comfy_args.extend(os.environ["COMFYUI_EXTRA_ARGS"].split())
     subprocess.Popen(
-        [sys.executable, str(COMFYUI_DIR / "main.py"), "--listen", "127.0.0.1", "--port", "8188", "--enable-cors-header", "*"],
+        comfy_args,
         stdout=open("/content/comfyui.log", "w"),
         stderr=subprocess.STDOUT,
     )
+
+    import urllib.request
+    comfy_ready = False
+    print("[Wan Studio] Waiting for ComfyUI (:8188) to initialize...", flush=True)
+    for _ in range(90):
+        time.sleep(1)
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:8188/system_stats", timeout=2) as r:
+                if r.status == 200:
+                    comfy_ready = True
+                    break
+        except Exception:
+            pass
+    if not comfy_ready:
+        print("[Wan Studio] WARNING: ComfyUI did not respond within 90s. Tail of /content/comfyui.log:", flush=True)
+        try:
+            print(Path("/content/comfyui.log").read_text(errors="ignore")[-2000:], flush=True)
+        except Exception:
+            pass
 
     # 4. Open Cloudflare tunnels for both ComfyUI (:8188) and Wan Studio (:7860)
     cf = ensure_cloudflared()
@@ -184,10 +209,20 @@ def main():
         stderr=subprocess.STDOUT,
     )
 
-    time.sleep(2)
+    studio_ready = False
+    for _ in range(15):
+        time.sleep(0.5)
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:7860/api/status", timeout=2) as r:
+                if r.status == 200:
+                    studio_ready = True
+                    break
+        except Exception:
+            pass
+
     print("=" * 64, flush=True)
-    print(f"  Wan Studio URL:     {studio_public_url}", flush=True)
-    print(f"  ComfyUI Canvas URL: {comfy_public_url}", flush=True)
+    print(f"  Wan Studio URL:     {studio_public_url} ({'READY' if studio_ready else 'STARTING'})", flush=True)
+    print(f"  ComfyUI Canvas URL: {comfy_public_url} ({'READY' if comfy_ready else 'STARTING'})", flush=True)
     print(f"  Drive Cache:        {DRIVE_CACHE if drive_mounted() else 'disabled'}", flush=True)
     print(f"  Auto-stop timer:    {AUTO_STOP_HOURS}h", flush=True)
     print("=" * 64, flush=True)

@@ -107,6 +107,13 @@ class ComfyClient:
         src = (root / rel_path).resolve()
         if not src.is_file():
             raise FileNotFoundError(f"Asset not found: {category}/{rel_path}")
+        if category == "inputs" and src.parent == INPUTS_DIR.resolve():
+            return {
+                "name": src.name,
+                "local_rel": src.name,
+                "url": f"/api/media/inputs/{src.name}",
+                "uploaded_to_comfy": True,
+            }
         return self.upload_image(src.read_bytes(), src.name, archive=(category != "inputs"))
 
     def queue_prompt(self, workflow: Dict[str, Any], client_id: Optional[str] = None) -> Dict[str, Any]:
@@ -136,11 +143,22 @@ class ComfyClient:
                 entry = hist[prompt_id]
                 status_obj = entry.get("status", {})
                 status_str = status_obj.get("status_str", "success")
+                messages = status_obj.get("messages", [])
+                err_msg = ""
+                if status_str == "error":
+                    for msg in messages:
+                        if isinstance(msg, list) and len(msg) >= 2 and msg[0] == "execution_error":
+                            info = msg[1] if isinstance(msg[1], dict) else {}
+                            ntype = info.get("node_type", "")
+                            emsg = info.get("exception_message", "")
+                            err_msg = f"[{ntype}] {emsg}".strip() if ntype else str(emsg)
+                            break
                 outputs = self._extract_outputs(entry.get("outputs", {}))
                 return {
                     "prompt_id": prompt_id,
                     "state": "error" if status_str == "error" else "completed",
-                    "messages": status_obj.get("messages", []),
+                    "error": err_msg,
+                    "messages": messages,
                     "outputs": outputs,
                 }
         except Exception as e:
@@ -201,7 +219,7 @@ class ComfyClient:
         categories = ["diffusion_models", "text_encoders", "vae", "loras"]
         out: Dict[str, List[Dict[str, Any]]] = {}
         for cat in categories:
-            d = MODELS_DIR / cat
+            d = (MODELS_DIR / cat).resolve()
             items = []
             if d.exists():
                 for p in sorted(d.rglob("*")):

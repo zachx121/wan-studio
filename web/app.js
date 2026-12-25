@@ -277,19 +277,21 @@ function renderOutputs(viewerId, outputs) {
   const viewer = $(viewerId);
   if (!outputs || !outputs.length) return;
   const html = outputs.map(o => {
+    const fname = o.filename || o.name || "output";
+    const rel = (o.rel_path || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
     const media = o.type === "video"
       ? `<video src="${o.url}" controls autoplay loop muted playsinline></video>`
-      : `<img src="${o.url}" alt="${o.filename}" />`;
+      : `<img src="${o.url}" alt="${fname}" />`;
     const sendBtns = o.type === "image"
-      ? `<button class="btn-xs" onclick="sendAssetToI2v('outputs','${o.rel_path}','start')">🎬 设为首帧</button>
-         <button class="btn-xs" onclick="sendAssetToI2v('outputs','${o.rel_path}','end')">🎞️ 设为尾帧</button>`
+      ? `<button class="btn-xs" onclick="sendAssetToI2v('outputs','${rel}','start')">🎬 设为首帧</button>
+         <button class="btn-xs" onclick="sendAssetToI2v('outputs','${rel}','end')">🎞️ 设为尾帧</button>`
       : "";
     return `
       <div class="result-card">
         ${media}
         <div class="result-actions">
           ${sendBtns}
-          <a class="btn-xs" href="${o.url}" download="${o.filename}" style="text-decoration:none;">⬇️ 下载</a>
+          <a class="btn-xs" href="${o.url}" download="${fname}" style="text-decoration:none;">⬇️ 下载</a>
         </div>
       </div>`;
   }).join("");
@@ -436,21 +438,33 @@ async function loadRecentStrips() {
     const videos = (data.items || []).filter(i => i.type === "video").slice(0, 8);
     const images = (data.items || []).filter(i => i.type === "image").slice(0, 8);
 
-    $("i2vRecentGrid").innerHTML = videos.length
-      ? videos.map(v => `
-          <div class="strip-item" onclick='renderOutputs("i2vViewer", [${JSON.stringify(v)}])'>
-            <video src="${v.url}" muted></video>
-            <span>${v.name}</span>
-          </div>`).join("")
-      : `<span class="muted">暂无历史视频</span>`;
+    const i2vGrid = $("i2vRecentGrid");
+    if (videos.length) {
+      i2vGrid.innerHTML = videos.map((v, idx) => `
+        <div class="strip-item" data-idx="${idx}">
+          <video src="${v.url}" muted></video>
+          <span>${v.name}</span>
+        </div>`).join("");
+      i2vGrid.querySelectorAll(".strip-item").forEach((el, idx) => {
+        el.addEventListener("click", () => renderOutputs("i2vViewer", [videos[idx]]));
+      });
+    } else {
+      i2vGrid.innerHTML = `<span class="muted">暂无历史视频</span>`;
+    }
 
-    $("t2iRecentGrid").innerHTML = images.length
-      ? images.map(img => `
-          <div class="strip-item" onclick='renderOutputs("t2iViewer", [${JSON.stringify(img)}])'>
-            <img src="${img.url}" alt="${img.name}" />
-            <span>${img.name}</span>
-          </div>`).join("")
-      : `<span class="muted">暂无历史图片</span>`;
+    const t2iGrid = $("t2iRecentGrid");
+    if (images.length) {
+      t2iGrid.innerHTML = images.map((img, idx) => `
+        <div class="strip-item" data-idx="${idx}">
+          <img src="${img.url}" alt="${img.name}" />
+          <span>${img.name}</span>
+        </div>`).join("");
+      t2iGrid.querySelectorAll(".strip-item").forEach((el, idx) => {
+        el.addEventListener("click", () => renderOutputs("t2iViewer", [images[idx]]));
+      });
+    } else {
+      t2iGrid.innerHTML = `<span class="muted">暂无历史图片</span>`;
+    }
   } catch (_) {}
 }
 
