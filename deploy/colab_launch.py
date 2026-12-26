@@ -123,6 +123,7 @@ def start_tunnel(cloudflared_bin: str, port: int, log_path: str) -> str:
         [cloudflared_bin, "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"],
         stdout=open(log_path, "w"),
         stderr=subprocess.STDOUT,
+        start_new_session=True,
     )
     pattern = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
     for _ in range(40):
@@ -168,6 +169,7 @@ def main():
         comfy_args,
         stdout=open("/content/comfyui.log", "w"),
         stderr=subprocess.STDOUT,
+        start_new_session=True,
     )
 
     import urllib.request
@@ -207,6 +209,7 @@ def main():
         env=env,
         stdout=open("/content/wan_studio.log", "w"),
         stderr=subprocess.STDOUT,
+        start_new_session=True,
     )
 
     studio_ready = False
