@@ -521,11 +521,17 @@ def build_qwen_edit_workflow(
             pass2_model_ref = ["200", 0]
 
         makeup_prompt = (
-            "Transfer ONLY the facial makeup look and eye details from picture 2 onto the person's face in picture 1: "
-            "faithfully replicate the exact eye makeup, winged eyeliner, eyelashes, eye color and iris details, "
-            "eyebrow shape, any beauty marks or moles, blush, highlighter, skin finish, and lip color/gloss from picture 2. "
+            "Apply ONLY the exact eye makeup, eyeshadow depth, crisp eyeliner, curled eyelashes, iris color and eye details, "
+            "eyebrow shape, any beauty marks or moles, subtle 3D nose-bridge and cheekbone contouring, and natural lip color "
+            "from picture 2 onto the person's face in picture 1. "
+            "Do NOT add extra blush or over-whiten or flatten the skin; strictly preserve sharp 3D facial sculpting, "
+            "realistic studio shadow depth on the nose, cheeks and jawline, and natural skin texture. "
             "Keep the EXACT same full-body framing, camera distance, pose, hairstyle, head size, head-to-body proportion, "
             "clothing, accessories, lighting, and background from picture 1 with zero zooming, cropping, or layout changes."
+        )
+        makeup_neg = (
+            (negative_prompt.strip() + ", " if negative_prompt and negative_prompt.strip() else "")
+            + "heavy blush, pink cheeks, flat face, overexposed skin, washed out shadows"
         )
         wf["21"] = {"class_type": "ModelSamplingAuraFlow", "inputs": {"shift": float(shift), "model": pass2_model_ref}}
         wf["22"] = {"class_type": "CFGNorm", "inputs": {"strength": 1.0, "model": ["21", 0]}}
@@ -544,7 +550,7 @@ def build_qwen_edit_workflow(
             "inputs": {
                 "clip": ["1", 0],
                 "vae": ["2", 0],
-                "prompt": negative_prompt.strip() if negative_prompt else "",
+                "prompt": makeup_neg,
                 "image1": ["16", 0],
                 "image2": ref_node,
             },
