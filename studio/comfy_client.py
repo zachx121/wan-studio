@@ -180,13 +180,14 @@ class ComfyClient:
 
     def _extract_outputs(self, outputs_dict: Dict[str, Any]) -> List[Dict[str, Any]]:
         results: List[Dict[str, Any]] = []
+        fallback_results: List[Dict[str, Any]] = []
         for node_id, node_out in outputs_dict.items():
             for key in ("images", "gifs", "videos"):
                 for item in node_out.get(key, []) or []:
                     fname = item.get("filename")
                     sub = item.get("subfolder", "")
                     ftype = item.get("type", "output")
-                    if not fname:
+                    if not fname or ftype == "input":
                         continue
                     rel = f"{sub}/{fname}".lstrip("/") if sub else fname
                     ext = Path(fname).suffix.lower()
@@ -198,17 +199,19 @@ class ComfyClient:
                     else:
                         qs = urllib.parse.urlencode({"filename": fname, "subfolder": sub, "type": ftype})
                         url = f"/api/comfy-view?{qs}"
-                    results.append(
-                        {
-                            "node_id": node_id,
-                            "filename": fname,
-                            "subfolder": sub,
-                            "rel_path": rel,
-                            "type": media_type,
-                            "url": url,
-                        }
-                    )
-        return results
+                    entry = {
+                        "node_id": node_id,
+                        "filename": fname,
+                        "subfolder": sub,
+                        "rel_path": rel,
+                        "type": media_type,
+                        "url": url,
+                    }
+                    if ftype == "output":
+                        results.append(entry)
+                    else:
+                        fallback_results.append(entry)
+        return results if results else fallback_results
 
     def proxy_view(self, query_string: str):
         url = f"{self.base_url}/view?{query_string}"
