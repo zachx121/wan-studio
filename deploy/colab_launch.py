@@ -451,6 +451,17 @@ def main():
     print(f"  Auto-stop timer:    {AUTO_STOP_HOURS}h", flush=True)
     print("=" * 64, flush=True)
 
+    # Keep Cell 5 actively executing so Colab Pro+ automatic Background Execution stays alive
+    # even when the user closes the browser tab or puts their laptop to sleep!
+    if os.environ.get("KEEP_CELL_ALIVE", "1") != "0":
+        print("[Wan Studio] Keep-alive active (Colab Pro+ background execution protected; safe to close tab/sleep).", flush=True)
+        try:
+            while True:
+                time.sleep(300)
+                print(f"[Wan Studio] Heartbeat OK ({time.strftime('%H:%M:%S')})", flush=True)
+        except KeyboardInterrupt:
+            print("[Wan Studio] Keep-alive stopped by user.", flush=True)
+
 
 if __name__ == "__main__":
     main()
