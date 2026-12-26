@@ -20,10 +20,14 @@ else
   git -C "$COMFYUI_DIR" pull --ff-only || true
 fi
 
-# Install ComfyUI-Manager for open node ecosystem inside native ComfyUI canvas
+# Install ComfyUI-Manager & comfyui_controlnet_aux (for DWPreprocessor in Wan 2.2 Animate)
 MANAGER_DIR="$COMFYUI_DIR/custom_nodes/ComfyUI-Manager"
 if [ ! -d "$MANAGER_DIR" ]; then
   git clone --depth 1 https://github.com/ltdrdata/ComfyUI-Manager.git "$MANAGER_DIR" || true
+fi
+CTRL_AUX_DIR="$COMFYUI_DIR/custom_nodes/comfyui_controlnet_aux"
+if [ ! -d "$CTRL_AUX_DIR" ]; then
+  git clone --depth 1 https://github.com/Fannovel16/comfyui_controlnet_aux.git "$CTRL_AUX_DIR" || true
 fi
 
 python3 -m pip install -q --upgrade pip
@@ -41,7 +45,13 @@ else
   python3 -m pip install -q "${PIP_EXTRA_ARGS[@]}" -r "$COMFYUI_DIR/requirements.txt" psutil
 fi
 
-mkdir -p "$MODELS_DIR/diffusion_models" "$MODELS_DIR/text_encoders" "$MODELS_DIR/vae" "$MODELS_DIR/loras"
+# Lightweight deps for comfyui_controlnet_aux (DWPreprocessor pose extraction for Wan 2.2 Animate)
+if [ -f "$CTRL_AUX_DIR/requirements.txt" ]; then
+  grep -viE '^(torch|torchvision|torchaudio|triton|nvidia-|opencv)([ =<>!~]|$)' "$CTRL_AUX_DIR/requirements.txt" > /tmp/ctrl_aux_reqs.txt || true
+  python3 -m pip install -q "${PIP_EXTRA_ARGS[@]}" -r /tmp/ctrl_aux_reqs.txt || true
+fi
+
+mkdir -p "$MODELS_DIR/diffusion_models" "$MODELS_DIR/text_encoders" "$MODELS_DIR/vae" "$MODELS_DIR/loras" "$MODELS_DIR/clip_vision"
 
 dl() {
   local url="$1"
@@ -92,6 +102,22 @@ if has_preset "edit"; then
      "$MODELS_DIR/loras/bfs_head_v4_qwen_image_edit_2509.safetensors"
   dl "https://huggingface.co/ScottzillaSystems/qwen-image-edit-plus-nsfw-lora/resolve/main/qwen-image-edit-plus-nsfw-lora.safetensors" \
      "$MODELS_DIR/loras/qwen-image-edit-plus-nsfw-lora.safetensors"
+fi
+
+if has_preset "animate"; then
+  echo "[Wan Studio] Downloading Wan 2.2 Animate 14B FP8 + CLIP Vision + LightX2V 6-step LoRA..."
+  dl "https://huggingface.co/Kijai/WanVideo_comfy_fp8_scaled/resolve/main/Wan22Animate/Wan2_2-Animate-14B_fp8_e4m3fn_scaled_KJ.safetensors" \
+     "$MODELS_DIR/diffusion_models/Wan2_2-Animate-14B_fp8_e4m3fn_scaled_KJ.safetensors"
+  dl "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/clip_vision/clip_vision_h.safetensors" \
+     "$MODELS_DIR/clip_vision/clip_vision_h.safetensors"
+  dl "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors" \
+     "$MODELS_DIR/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors"
+  dl "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors" \
+     "$MODELS_DIR/vae/wan_2.1_vae.safetensors"
+  dl "https://huggingface.co/Kijai/WanVideo_comfy/resolve/main/Lightx2v/lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors" \
+     "$MODELS_DIR/loras/lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors"
+  dl "https://huggingface.co/Kijai/WanVideo_comfy/resolve/main/LoRAs/Wan22_relight/WanAnimate_relight_lora_fp16.safetensors" \
+     "$MODELS_DIR/loras/WanAnimate_relight_lora_fp16.safetensors"
 fi
 
 echo "[Wan Studio] ComfyUI setup complete!"

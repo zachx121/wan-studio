@@ -356,6 +356,54 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 res["workflow"] = wf
                 return self._send_json(res, status=200 if res.get("ok") else 502)
 
+            if path in ("/api/generate/animate", "/api/wan/generate/animate"):
+                ref_img = (body.get("reference_image") or "").strip()
+                drv_vid = (body.get("driving_video") or "").strip()
+                if not ref_img or not drv_vid:
+                    return self._send_json({"ok": False, "error": "请先提供人物参考图 (reference_image) 与舞蹈驱动视频 (driving_video)"}, status=400)
+                wf = workflows.build_wan22_animate_workflow(
+                    reference_image=ref_img,
+                    driving_video=drv_vid,
+                    positive_prompt=body.get("prompt", ""),
+                    negative_prompt=body.get("negative_prompt", ""),
+                    width=int(body.get("width", 480)),
+                    height=int(body.get("height", 832)),
+                    length=int(body.get("length", 77)),
+                    fps=int(body.get("fps", 16)),
+                    use_lightning=bool(body.get("use_lightning", True)),
+                    use_relight=bool(body.get("use_relight", False)),
+                    keep_audio=bool(body.get("keep_audio", True)),
+                    steps=body.get("steps"),
+                    cfg=body.get("cfg"),
+                    shift=float(body.get("shift", 8.0)),
+                    seed=body.get("seed"),
+                    loras=body.get("loras", []),
+                    filename_prefix=body.get("filename_prefix", "wan22_animate/Wan22_Animate"),
+                )
+                if body.get("dry_run"):
+                    return self._send_json({"ok": True, "workflow": wf})
+                missing = downloader.downloader.missing_pack_files("wan22_animate", include_optional=False)
+                if missing:
+                    tasks = downloader.downloader.start_pack_download("wan22_animate", include_optional=False)
+                    names = [f["filename"] for f in missing]
+                    return self._send_json(
+                        {
+                            "ok": False,
+                            "auto_downloading": True,
+                            "pack_id": "wan22_animate",
+                            "missing_files": names,
+                            "tasks": tasks,
+                            "error": f"Wan 2.2 Animate 动作迁移底模开机时未预载，已自动在后台补拉（{len(names)} 个文件），请在右上角「执行中」查看下载进度，完成后再点生成。",
+                        },
+                        status=200,
+                    )
+                res = comfy_client.client.queue_prompt(wf)
+                if res.get("ok") and res.get("prompt_id"):
+                    res["job_id"] = res["prompt_id"]
+                    wan_jobs.tracker.register_generation(res["prompt_id"], "wan_animate", "Wan22_Animate.mp4", engine="Wan 2.2 Animate")
+                res["workflow"] = wf
+                return self._send_json(res, status=200 if res.get("ok") else 502)
+
             if path == "/api/wan/lora/inspect":
                 info = lora_inspector.inspect_lora_url(
                     url=body.get("url", ""),

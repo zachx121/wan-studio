@@ -76,7 +76,7 @@ def classify_compatibility(
             return "partial", family, f"同属 Wan 家族（{bm or family}），在 Wan 2.2 低噪阶段可能部分兼容"
         return "incompatible", family, f"底模为「{bm or '未知架构'}」，与 Wan 2.2 I2V 及 Qwen-Image 均不兼容"
 
-    if target in ("wan", "wan22", "wan22_i2v", "i2v"):
+    if target in ("wan", "wan22", "wan22_i2v", "i2v", "wan22_animate", "animate"):
         if family == "wan22_i2v":
             return "native", family, f"原生适配 Wan 2.2 I2V-A14B（底模：{bm or 'Wan 2.2 I2V'}）"
         if family == "wan22_t2v":
@@ -123,18 +123,19 @@ def _inspect_civitai(url: str, target_model: str, token: str) -> Dict[str, Any]:
     else:
         raise ValueError("无法从该 Civitai 链接解析模型 ID，请粘贴模型详情页链接（如 https://civitai.com/models/2371603）")
 
+    api_host = "civitai.red" if "civitai.red" in url.lower() else "civitai.com"
     # Fetch model metadata (and version metadata if only version_id was given)
     if version_id and not model_id:
-        ver_data = _http_json(f"https://civitai.com/api/v1/model-versions/{version_id}", headers=headers)
+        ver_data = _http_json(f"https://{api_host}/api/v1/model-versions/{version_id}", headers=headers)
         model_id = str(ver_data.get("modelId", ""))
-        model_data = _http_json(f"https://civitai.com/api/v1/models/{model_id}", headers=headers) if model_id else {
+        model_data = _http_json(f"https://{api_host}/api/v1/models/{model_id}", headers=headers) if model_id else {
             "id": model_id,
             "name": ver_data.get("model", {}).get("name") or ver_data.get("name") or f"Civitai #{version_id}",
             "type": ver_data.get("model", {}).get("type", "LORA"),
             "modelVersions": [ver_data],
         }
     else:
-        model_data = _http_json(f"https://civitai.com/api/v1/models/{model_id}", headers=headers)
+        model_data = _http_json(f"https://{api_host}/api/v1/models/{model_id}", headers=headers)
 
     mtype = (model_data.get("type") or "").upper()
     versions = model_data.get("modelVersions") or []
@@ -203,7 +204,7 @@ def _inspect_civitai(url: str, target_model: str, token: str) -> Dict[str, Any]:
             if fname in seen_names:
                 continue
             seen_names.add(fname)
-            dl_url = f.get("downloadUrl") or f"https://civitai.com/api/download/models/{v['id']}"
+            dl_url = f.get("downloadUrl") or f"https://{api_host}/api/download/models/{v['id']}"
             size_mb = round(float(f.get("sizeKB") or 0) / 1024.0, 1)
             role = _infer_role(fname, v.get("name", ""))
             files_out.append(
@@ -240,7 +241,7 @@ def _inspect_civitai(url: str, target_model: str, token: str) -> Dict[str, Any]:
         "reason": reason,
         "trigger_words": trigger_words[:8],
         "thumbnail": thumbnail,
-        "source_url": f"https://civitai.com/models/{model_id}",
+        "source_url": f"https://{api_host}/models/{model_id}",
         "files": files_out,
         "all_versions_count": len(versions),
     }
@@ -328,7 +329,7 @@ def inspect_lora_url(url: str, target_model: str = "wan22_i2v", civitai_token: s
         raise ValueError("请输入合法的 http(s) 链接（支持 Civitai 模型页/直链或 HuggingFace 链接）")
     token = (civitai_token or CIVITAI_API_TOKEN or "").strip()
     low = url.lower()
-    if "civitai.com" in low:
+    if "civitai.com" in low or "civitai.red" in low:
         return _inspect_civitai(url, target_model, token)
     if "huggingface.co" in low or "hf-mirror.com" in low:
         return _inspect_huggingface(url, target_model)

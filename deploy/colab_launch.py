@@ -36,7 +36,7 @@ ROOP_THREADS = os.environ.get("ROOP_THREADS", "8")
 REPO_DIR = Path(os.environ.get("WAN_STUDIO_DIR", "/content/wan-studio"))
 COMFYUI_DIR = Path(os.environ.get("COMFYUI_DIR", "/content/ComfyUI"))
 DRIVE_CACHE = Path(os.environ.get("WAN_DRIVE_CACHE", "/content/drive/MyDrive/wan_studio_cache"))
-LARGE_MODEL_SUBDIRS = ("diffusion_models", "text_encoders", "vae", "checkpoints")
+LARGE_MODEL_SUBDIRS = ("diffusion_models", "text_encoders", "vae", "checkpoints", "clip_vision")
 PERSIST_MODEL_SUBDIRS = ("loras",)
 
 

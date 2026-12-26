@@ -24,7 +24,7 @@ COMFYUI_PUBLIC_URL = os.environ.get("COMFYUI_PUBLIC_URL", "http://127.0.0.1:8188
 CIVITAI_API_TOKEN = os.environ.get("CIVITAI_API_TOKEN", "").strip()
 
 # Ensure local fallback directories exist
-for _d in (OUTPUTS_DIR, INPUTS_DIR, MODELS_DIR / "loras", MODELS_DIR / "diffusion_models", MODELS_DIR / "text_encoders", MODELS_DIR / "vae"):
+for _d in (OUTPUTS_DIR, INPUTS_DIR, MODELS_DIR / "loras", MODELS_DIR / "diffusion_models", MODELS_DIR / "text_encoders", MODELS_DIR / "vae", MODELS_DIR / "clip_vision"):
     try:
         _d.mkdir(parents=True, exist_ok=True)
     except Exception:
@@ -159,6 +159,50 @@ MODEL_PACKS = {
             },
         ],
     },
+    "wan22_animate": {
+        "name": "Wan 2.2 Animate 14B 动作迁移 / 舞蹈驱动套件",
+        "desc": "1 张人物照 + 1 段舞蹈参考视频驱动动作与表情（支持 LightX2V 6步加速 LoRA 与原视频音轨保留）",
+        "total_gb": 22.8,
+        "files": [
+            {
+                "subdir": "diffusion_models",
+                "filename": "Wan2_2-Animate-14B_fp8_e4m3fn_scaled_KJ.safetensors",
+                "url": "https://huggingface.co/Kijai/WanVideo_comfy_fp8_scaled/resolve/main/Wan22Animate/Wan2_2-Animate-14B_fp8_e4m3fn_scaled_KJ.safetensors",
+                "size_gb": 14.3,
+            },
+            {
+                "subdir": "clip_vision",
+                "filename": "clip_vision_h.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/clip_vision/clip_vision_h.safetensors",
+                "size_gb": 1.26,
+            },
+            {
+                "subdir": "text_encoders",
+                "filename": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+                "size_gb": 6.27,
+            },
+            {
+                "subdir": "vae",
+                "filename": "wan_2.1_vae.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors",
+                "size_gb": 0.24,
+            },
+            {
+                "subdir": "loras",
+                "filename": "lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors",
+                "url": "https://huggingface.co/Kijai/WanVideo_comfy/resolve/main/Lightx2v/lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors",
+                "size_gb": 0.69,
+            },
+            {
+                "subdir": "loras",
+                "filename": "WanAnimate_relight_lora_fp16.safetensors",
+                "url": "https://huggingface.co/Kijai/WanVideo_comfy/resolve/main/LoRAs/Wan22_relight/WanAnimate_relight_lora_fp16.safetensors",
+                "size_gb": 0.65,
+                "optional": True,
+            },
+        ],
+    },
 }
 
 DEFAULT_WAN_MODELS = {
@@ -183,4 +227,13 @@ DEFAULT_QWEN_EDIT_MODELS = {
     "vae": "qwen_image_vae.safetensors",
     "lightning_lora": "Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16.safetensors",
     "unrestricted_lora": "qwen-image-edit-plus-nsfw-lora.safetensors",
+}
+
+DEFAULT_WAN_ANIMATE_MODELS = {
+    "unet": "Wan2_2-Animate-14B_fp8_e4m3fn_scaled_KJ.safetensors",
+    "text_encoder": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    "vae": "wan_2.1_vae.safetensors",
+    "clip_vision": "clip_vision_h.safetensors",
+    "lightning_lora": "lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors",
+    "relight_lora": "WanAnimate_relight_lora_fp16.safetensors",
 }

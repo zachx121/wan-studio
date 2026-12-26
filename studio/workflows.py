@@ -2,7 +2,7 @@
 import random
 from typing import Any, Dict, List, Optional
 
-from .config import DEFAULT_QWEN_EDIT_MODELS, DEFAULT_QWEN_MODELS, DEFAULT_WAN_MODELS
+from .config import DEFAULT_QWEN_EDIT_MODELS, DEFAULT_QWEN_MODELS, DEFAULT_WAN_ANIMATE_MODELS, DEFAULT_WAN_MODELS
 
 
 def _normalize_seed(seed: Optional[int]) -> int:
@@ -490,4 +490,153 @@ def build_qwen_edit_workflow(
     }
     wf["16"] = {"class_type": "VAEDecode", "inputs": {"samples": ["15", 0], "vae": ["2", 0]}}
     wf["17"] = {"class_type": "SaveImage", "inputs": {"images": ["16", 0], "filename_prefix": filename_prefix}}
+    return wf
+
+
+def build_wan22_animate_workflow(
+    reference_image: str,
+    driving_video: str,
+    positive_prompt: str = "",
+    negative_prompt: str = "",
+    width: int = 480,
+    height: int = 832,
+    length: int = 77,
+    fps: int = 16,
+    use_lightning: bool = True,
+    use_relight: bool = False,
+    keep_audio: bool = True,
+    steps: Optional[int] = None,
+    cfg: Optional[float] = None,
+    shift: float = 8.0,
+    seed: Optional[int] = None,
+    loras: Optional[List[Dict[str, Any]]] = None,
+    models: Optional[Dict[str, str]] = None,
+    filename_prefix: str = "wan22_animate/Wan22_Animate",
+) -> Dict[str, Any]:
+    """
+    Build official ComfyUI native API workflow for Wan 2.2 Animate 14B (Move / Dance Motion Transfer).
+    Uses official ComfyUI native nodes + comfyui_controlnet_aux DWPreprocessor:
+      - UNETLoader, CLIPLoader (wan), VAELoader, CLIPVisionLoader, CLIPVisionEncode
+      - LoadImage (reference_image), LoadVideo (driving_video) -> GetVideoComponents -> DWPreprocessor (pose_video)
+      - Optional LightX2V 6-step distill LoRA + Relight LoRA + custom LoRA stack
+      - ModelSamplingSD3 (shift=8.0) -> WanAnimateToVideo -> KSampler -> TrimVideoLatent -> VAEDecode -> CreateVideo -> SaveVideo
+    """
+    m = {**DEFAULT_WAN_ANIMATE_MODELS, **(models or {})}
+    actual_seed = _normalize_seed(seed)
+    total_steps = int(steps) if steps else (6 if use_lightning else 20)
+    actual_cfg = float(cfg) if cfg is not None else (1.0 if use_lightning else 4.0)
+
+    pos_text = (positive_prompt or "").strip() or "a stylish character dancing smoothly with natural fluid motion, high quality, sharp details"
+    default_neg = (
+        "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，"
+        "最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，"
+        "画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，"
+        "杂乱的背景，三条腿，背景人很多，倒着走"
+    )
+    neg_text = negative_prompt.strip() if negative_prompt and negative_prompt.strip() else default_neg
+
+    # WanAnimateToVideo requires length = 4k + 1 (default 77) and width/height multiples of 16
+    w = max(256, int(width) // 16 * 16)
+    h = max(256, int(height) // 16 * 16)
+    n_frames = max(17, ((int(length) - 1) // 4) * 4 + 1)
+
+    active_loras: List[Dict[str, Any]] = []
+    if use_lightning:
+        active_loras.append({"name": m["lightning_lora"], "strength": 1.0})
+    if use_relight:
+        active_loras.append({"name": m["relight_lora"], "strength": 1.0})
+    active_loras.extend(loras or [])
+
+    wf: Dict[str, Any] = {
+        "1": {"class_type": "CLIPLoader", "inputs": {"clip_name": m["text_encoder"], "type": "wan", "device": "default"}},
+        "2": {"class_type": "VAELoader", "inputs": {"vae_name": m["vae"]}},
+        "3": {"class_type": "UNETLoader", "inputs": {"unet_name": m["unet"], "weight_dtype": "default"}},
+        "4": {"class_type": "CLIPVisionLoader", "inputs": {"clip_name": m["clip_vision"]}},
+        "5": {"class_type": "CLIPTextEncode", "inputs": {"text": pos_text, "clip": ["1", 0]}},
+        "6": {"class_type": "CLIPTextEncode", "inputs": {"text": neg_text, "clip": ["1", 0]}},
+        "7": {"class_type": "LoadImage", "inputs": {"image": reference_image}},
+        "8": {"class_type": "CLIPVisionEncode", "inputs": {"clip_vision": ["4", 0], "image": ["7", 0], "crop": "none"}},
+        "9": {"class_type": "LoadVideo", "inputs": {"file": driving_video}},
+        "10": {"class_type": "GetVideoComponents", "inputs": {"video": ["9", 0]}},
+        "11": {
+            "class_type": "DWPreprocessor",
+            "inputs": {
+                "detect_hand": "enable",
+                "detect_body": "enable",
+                "detect_face": "disable",
+                "resolution": 512,
+                "bbox_detector": "yolox_l.onnx",
+                "pose_estimator": "dw-ll_ucoco_384_bs5.torchscript.pt",
+                "scale_stick_for_xinsr_cn": "disable",
+                "image": ["10", 0],
+            },
+        },
+        "12": {
+            "class_type": "ImageScale",
+            "inputs": {
+                "upscale_method": "lanczos",
+                "width": 512,
+                "height": 512,
+                "crop": "center",
+                "image": ["10", 0],
+            },
+        },
+    }
+
+    model_ref, _ = _attach_lora_chain(wf, 100, ["3", 0], active_loras)
+    wf["13"] = {"class_type": "ModelSamplingSD3", "inputs": {"shift": float(shift), "model": model_ref}}
+    wf["14"] = {
+        "class_type": "WanAnimateToVideo",
+        "inputs": {
+            "positive": ["5", 0],
+            "negative": ["6", 0],
+            "vae": ["2", 0],
+            "width": w,
+            "height": h,
+            "length": n_frames,
+            "batch_size": 1,
+            "continue_motion_max_frames": 5,
+            "video_frame_offset": 0,
+            "clip_vision_output": ["8", 0],
+            "reference_image": ["7", 0],
+            "pose_video": ["11", 0],
+            "face_video": ["12", 0],
+        },
+    }
+    wf["15"] = {
+        "class_type": "KSampler",
+        "inputs": {
+            "seed": actual_seed,
+            "steps": total_steps,
+            "cfg": actual_cfg,
+            "sampler_name": "euler",
+            "scheduler": "simple",
+            "denoise": 1.0,
+            "model": ["13", 0],
+            "positive": ["14", 0],
+            "negative": ["14", 1],
+            "latent_image": ["14", 2],
+        },
+    }
+    wf["16"] = {
+        "class_type": "TrimVideoLatent",
+        "inputs": {
+            "samples": ["15", 0],
+            "trim_amount": ["14", 3],
+        },
+    }
+    wf["17"] = {"class_type": "VAEDecode", "inputs": {"samples": ["16", 0], "vae": ["2", 0]}}
+    create_inputs: Dict[str, Any] = {"images": ["17", 0], "fps": float(fps)}
+    if keep_audio:
+        create_inputs["audio"] = ["10", 1]
+    wf["18"] = {"class_type": "CreateVideo", "inputs": create_inputs}
+    wf["19"] = {
+        "class_type": "SaveVideo",
+        "inputs": {
+            "video": ["18", 0],
+            "filename_prefix": filename_prefix,
+            "format": "auto",
+            "codec": "auto",
+        },
+    }
     return wf

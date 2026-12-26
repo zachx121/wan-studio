@@ -11,7 +11,7 @@ from typing import Any, Dict, List
 
 from .config import CIVITAI_API_TOKEN, MODEL_PACKS, MODELS_DIR
 
-ALLOWED_SUBDIRS = {"loras", "diffusion_models", "text_encoders", "vae", "checkpoints"}
+ALLOWED_SUBDIRS = {"loras", "diffusion_models", "text_encoders", "vae", "checkpoints", "clip_vision"}
 
 
 class DownloadManager:
@@ -129,7 +129,7 @@ class DownloadManager:
         try:
             req_url = url
             headers = {"User-Agent": "Mozilla/5.0 WanStudio/0.1"}
-            if token and "civitai.com" in url.lower():
+            if token and ("civitai.com" in url.lower() or "civitai.red" in url.lower()):
                 headers["Authorization"] = f"Bearer {token}"
                 sep = "&" if "?" in req_url else "?"
                 if "token=" not in req_url:
