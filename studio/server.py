@@ -97,12 +97,8 @@ class WanStudioHandler(BaseHTTPRequestHandler):
             if path == "/api/wan/health":
                 health = comfy_client.client.health()
                 packs_ready = {}
-                for pid, pack in config.MODEL_PACKS.items():
-                    ok_cnt = sum(
-                        1 for f in pack["files"]
-                        if ((config.MODELS_DIR / f["subdir"]).resolve() / f["filename"]).is_file()
-                    )
-                    packs_ready[pid] = ok_cnt == len(pack["files"])
+                for pid in config.MODEL_PACKS:
+                    packs_ready[pid] = len(downloader.downloader.missing_pack_files(pid, include_optional=False)) == 0
                 return self._send_json(
                     {
                         "ok": True,
@@ -246,6 +242,21 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 )
                 if body.get("dry_run"):
                     return self._send_json({"ok": True, "workflow": wf})
+                missing = downloader.downloader.missing_pack_files("qwen_image", include_optional=False)
+                if missing:
+                    tasks = downloader.downloader.start_pack_download("qwen_image", include_optional=False)
+                    names = [f["filename"] for f in missing]
+                    return self._send_json(
+                        {
+                            "ok": False,
+                            "auto_downloading": True,
+                            "pack_id": "qwen_image",
+                            "missing_files": names,
+                            "tasks": tasks,
+                            "error": f"Qwen-Image 底模开机时未预载，已自动在后台补拉（{len(names)} 个文件），请在右上角「执行中」查看下载进度，完成后再点生成。",
+                        },
+                        status=200,
+                    )
                 res = comfy_client.client.queue_prompt(wf)
                 if res.get("ok") and res.get("prompt_id"):
                     res["job_id"] = res["prompt_id"]
@@ -275,6 +286,21 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 )
                 if body.get("dry_run"):
                     return self._send_json({"ok": True, "workflow": wf})
+                missing = downloader.downloader.missing_pack_files("qwen_image_edit", include_optional=False)
+                if missing:
+                    tasks = downloader.downloader.start_pack_download("qwen_image_edit", include_optional=False)
+                    names = [f["filename"] for f in missing]
+                    return self._send_json(
+                        {
+                            "ok": False,
+                            "auto_downloading": True,
+                            "pack_id": "qwen_image_edit",
+                            "missing_files": names,
+                            "tasks": tasks,
+                            "error": f"Qwen-Image-Edit 底模开机时未预载，已自动在后台补拉（{len(names)} 个文件），请在右上角「执行中」查看下载进度，完成后再点生成。",
+                        },
+                        status=200,
+                    )
                 res = comfy_client.client.queue_prompt(wf)
                 if res.get("ok") and res.get("prompt_id"):
                     res["job_id"] = res["prompt_id"]
@@ -306,6 +332,21 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 )
                 if body.get("dry_run"):
                     return self._send_json({"ok": True, "workflow": wf})
+                missing = downloader.downloader.missing_pack_files("wan22_i2v", include_optional=False)
+                if missing:
+                    tasks = downloader.downloader.start_pack_download("wan22_i2v", include_optional=False)
+                    names = [f["filename"] for f in missing]
+                    return self._send_json(
+                        {
+                            "ok": False,
+                            "auto_downloading": True,
+                            "pack_id": "wan22_i2v",
+                            "missing_files": names,
+                            "tasks": tasks,
+                            "error": f"Wan 2.2 视频底模开机时未预载，已自动在后台补拉（{len(names)} 个文件），请在右上角「执行中」查看下载进度，完成后再点生成。",
+                        },
+                        status=200,
+                    )
                 res = comfy_client.client.queue_prompt(wf)
                 if res.get("ok") and res.get("prompt_id"):
                     res["job_id"] = res["prompt_id"]
@@ -399,7 +440,7 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 )
                 return self._send_json({"ok": True, "task": task})
 
-            if path == "/api/models/download-pack":
+            if path in ("/api/models/download-pack", "/api/wan/models/download-pack"):
                 tasks = downloader.downloader.start_pack_download(body.get("pack_id", ""))
                 return self._send_json({"ok": True, "tasks": tasks})
 

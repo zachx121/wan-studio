@@ -2,9 +2,15 @@
 # Universal ComfyUI + Wan 2.2 / Qwen-Image installer (RunPod & Google Colab compatible)
 set -euo pipefail
 
-PRESET="${1:-wan}" # wan | qwen | all | none
+PRESET="${1:-wan}" # none | all | comma-separated combo of wan,qwen,edit (e.g. wan,edit)
 COMFYUI_DIR="${COMFYUI_DIR:-/workspace/ComfyUI}"
 MODELS_DIR="${COMFYUI_MODELS_DIR:-$COMFYUI_DIR/models}"
+
+has_preset() {
+  local key="$1"
+  local normalized=",$(echo "$PRESET" | tr '[:upper:]' '[:lower:]' | tr -d ' '),"
+  [[ "$normalized" == *",all,"* || "$normalized" == *",$key,"* ]]
+}
 
 echo "[Wan Studio] Installing ComfyUI into: $COMFYUI_DIR (preset=$PRESET)"
 
@@ -52,7 +58,7 @@ dl() {
   fi
 }
 
-if [ "$PRESET" = "wan" ] || [ "$PRESET" = "all" ]; then
+if has_preset "wan"; then
   echo "[Wan Studio] Downloading Wan 2.2 I2V 14B FP8 + LightX2V 4-step LoRAs (Public HF)..."
   HF_WAN="https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files"
   dl "$HF_WAN/diffusion_models/wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors" "$MODELS_DIR/diffusion_models/wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors"
@@ -63,24 +69,27 @@ if [ "$PRESET" = "wan" ] || [ "$PRESET" = "all" ]; then
   dl "$HF_WAN/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors"     "$MODELS_DIR/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors"
 fi
 
-if [ "$PRESET" = "qwen" ] || [ "$PRESET" = "edit" ] || [ "$PRESET" = "all" ]; then
-  echo "[Wan Studio] Downloading Qwen-Image FP8 + 4-step Lightning LoRA (Public HF)..."
+if has_preset "qwen" || has_preset "edit"; then
+  echo "[Wan Studio] Downloading Qwen shared Text Encoder + VAE (Public HF)..."
   HF_QWEN="https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files"
-  if [ "$PRESET" != "edit" ]; then
-    dl "$HF_QWEN/diffusion_models/qwen_image_fp8_e4m3fn.safetensors"     "$MODELS_DIR/diffusion_models/qwen_image_fp8_e4m3fn.safetensors"
-  fi
   dl "$HF_QWEN/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors"    "$MODELS_DIR/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors"
   dl "$HF_QWEN/vae/qwen_image_vae.safetensors"                         "$MODELS_DIR/vae/qwen_image_vae.safetensors"
-  dl "https://huggingface.co/lightx2v/Qwen-Image-Lightning/resolve/main/Qwen-Image-Lightning-4steps-V2.0-bf16.safetensors" \
-     "$MODELS_DIR/loras/Qwen-Image-Lightning-4steps-V2.0-bf16.safetensors"
+  if has_preset "qwen"; then
+    echo "[Wan Studio] Downloading Qwen-Image T2I FP8 + 4-step Lightning LoRA..."
+    dl "$HF_QWEN/diffusion_models/qwen_image_fp8_e4m3fn.safetensors"     "$MODELS_DIR/diffusion_models/qwen_image_fp8_e4m3fn.safetensors"
+    dl "https://huggingface.co/lightx2v/Qwen-Image-Lightning/resolve/main/Qwen-Image-Lightning-4steps-V2.0-bf16.safetensors" \
+       "$MODELS_DIR/loras/Qwen-Image-Lightning-4steps-V2.0-bf16.safetensors"
+  fi
 fi
 
-if [ "$PRESET" = "edit" ] || [ "$PRESET" = "all" ]; then
-  echo "[Wan Studio] Downloading Qwen-Image-Edit-2509 + 4-step Lightning + Commercial Uncensored LoRA (Public HF)..."
+if has_preset "edit"; then
+  echo "[Wan Studio] Downloading Qwen-Image-Edit-2509 + 4-step Lightning + BFS Face-Lock + Commercial LoRAs..."
   dl "https://huggingface.co/Comfy-Org/Qwen-Image-Edit_ComfyUI/resolve/main/split_files/diffusion_models/qwen_image_edit_2509_fp8_e4m3fn.safetensors" \
      "$MODELS_DIR/diffusion_models/qwen_image_edit_2509_fp8_e4m3fn.safetensors"
   dl "https://huggingface.co/lightx2v/Qwen-Image-Lightning/resolve/main/Qwen-Image-Edit-2509/Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16.safetensors" \
      "$MODELS_DIR/loras/Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16.safetensors"
+  dl "https://huggingface.co/Alissonerdx/BFS-Best-Face-Swap/resolve/main/bfs_head_v4_qwen_image_edit_2509.safetensors" \
+     "$MODELS_DIR/loras/bfs_head_v4_qwen_image_edit_2509.safetensors"
   dl "https://huggingface.co/ScottzillaSystems/qwen-image-edit-plus-nsfw-lora/resolve/main/qwen-image-edit-plus-nsfw-lora.safetensors" \
      "$MODELS_DIR/loras/qwen-image-edit-plus-nsfw-lora.safetensors"
 fi

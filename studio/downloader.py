@@ -46,6 +46,16 @@ class DownloadManager:
             filename = guess if ("." in guess and len(guess) > 3) else f"model_{task_id}.safetensors"
         filename = Path(filename).name.replace(" ", "_")
 
+        # Deduplicate already queued/downloading task for the exact same destination
+        with self._lock:
+            for existing in self.tasks.values():
+                if (
+                    existing["subdir"] == subdir
+                    and existing["filename"] == filename
+                    and existing["status"] in ("queued", "downloading")
+                ):
+                    return existing
+
         task = {
             "id": task_id,
             "url": url,
@@ -71,14 +81,41 @@ class DownloadManager:
         t.start()
         return task
 
-    def start_pack_download(self, pack_id: str) -> List[Dict[str, Any]]:
+    @staticmethod
+    def is_model_file_installed(subdir: str, filename: str) -> bool:
+        base_dir = (MODELS_DIR / subdir).resolve()
+        dest = base_dir / filename
+        if dest.is_file() and dest.stat().st_size > 1024 * 1024:
+            return True
+        # Accept bf16/fp32 sibling for Lightning LoRAs
+        if subdir == "loras" and ("-bf16." in filename or "-fp32." in filename):
+            alt = filename.replace("-bf16.", "-fp32.") if "-bf16." in filename else filename.replace("-fp32.", "-bf16.")
+            alt_path = base_dir / alt
+            if alt_path.is_file() and alt_path.stat().st_size > 1024 * 1024:
+                return True
+        return False
+
+    def missing_pack_files(self, pack_id: str, include_optional: bool = False) -> List[Dict[str, Any]]:
+        pack = MODEL_PACKS.get(pack_id)
+        if not pack:
+            return []
+        missing = []
+        for f in pack["files"]:
+            if not include_optional and f.get("optional"):
+                continue
+            if not self.is_model_file_installed(f["subdir"], f["filename"]):
+                missing.append(f)
+        return missing
+
+    def start_pack_download(self, pack_id: str, include_optional: bool = True) -> List[Dict[str, Any]]:
         pack = MODEL_PACKS.get(pack_id)
         if not pack:
             raise ValueError(f"Unknown model pack: {pack_id}")
         started = []
         for f in pack["files"]:
-            dest = MODELS_DIR / f["subdir"] / f["filename"]
-            if dest.is_file() and dest.stat().st_size > 1024 * 1024:
+            if not include_optional and f.get("optional"):
+                continue
+            if self.is_model_file_installed(f["subdir"], f["filename"]):
                 continue
             started.append(self.start_download(f["url"], f["subdir"], f["filename"]))
         return started
