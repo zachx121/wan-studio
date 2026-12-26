@@ -130,6 +130,18 @@ MODEL_PACKS = {
                 "url": "https://huggingface.co/ScottzillaSystems/qwen-image-edit-plus-nsfw-lora/resolve/main/qwen-image-edit-plus-nsfw-lora.safetensors",
                 "size_gb": 0.59,
             },
+            {
+                "subdir": "loras",
+                "filename": "bfs_head_v4_qwen_image_edit_2509.safetensors",
+                "url": "https://huggingface.co/Alissonerdx/BFS-Best-Face-Swap/resolve/main/bfs_head_v4_qwen_image_edit_2509.safetensors",
+                "size_gb": 0.14,
+            },
+            {
+                "subdir": "loras",
+                "filename": "bfs_face_v1_qwen_image_edit_2509.safetensors",
+                "url": "https://huggingface.co/Alissonerdx/BFS-Best-Face-Swap/resolve/main/bfs_face_v1_qwen_image_edit_2509.safetensors",
+                "size_gb": 0.56,
+            },
         ],
     },
 }

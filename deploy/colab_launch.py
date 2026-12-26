@@ -31,6 +31,8 @@ MODEL_STORAGE_MODE = os.environ.get("MODEL_STORAGE_MODE", "nvme_auto").lower()
 LOCAL_MODEL_SOURCE = os.environ.get("LOCAL_MODEL_SOURCE", "hf").lower()  # hf | drive
 UNIFIED_ROOP_UI = os.environ.get("UNIFIED_ROOP_UI", "1") != "0"
 ROOP_DIR = Path(os.environ.get("ROOP_DIR", "/content/roop"))
+ROOP_DRIVE_CACHE = Path(os.environ.get("ROOP_DRIVE_CACHE", "/content/drive/MyDrive/roop_cache"))
+ROOP_THREADS = os.environ.get("ROOP_THREADS", "8")
 REPO_DIR = Path(os.environ.get("WAN_STUDIO_DIR", "/content/wan-studio"))
 COMFYUI_DIR = Path(os.environ.get("COMFYUI_DIR", "/content/ComfyUI"))
 DRIVE_CACHE = Path(os.environ.get("WAN_DRIVE_CACHE", "/content/drive/MyDrive/wan_studio_cache"))
@@ -150,8 +152,11 @@ def setup_storage():
         print("[Wan Studio] Google Drive not mounted; using ephemeral /content storage.", flush=True)
         return
 
-    # Always persist outputs, inputs, and user LoRAs in Google Drive
-    _link_dir(COMFYUI_DIR / "output", DRIVE_CACHE / "outputs")
+    # Always persist outputs, inputs, and user LoRAs in Google Drive.
+    # When Unified Pro Studio UI is enabled, write Wan/Qwen outputs directly into
+    # roop_cache/outputs/wan so they automatically appear in the unified Asset Library!
+    wan_outputs_dir = (ROOP_DRIVE_CACHE / "outputs" / "wan") if UNIFIED_ROOP_UI else (DRIVE_CACHE / "outputs")
+    _link_dir(COMFYUI_DIR / "output", wan_outputs_dir)
     _link_dir(COMFYUI_DIR / "input", DRIVE_CACHE / "inputs")
     for msub in PERSIST_MODEL_SUBDIRS:
         _link_dir(COMFYUI_DIR / "models" / msub, DRIVE_CACHE / "models" / msub)
@@ -200,6 +205,101 @@ def ensure_cloudflared() -> str:
     )
     bin_path.chmod(0o755)
     return str(bin_path)
+
+
+def setup_roop_environment():
+    """Clone/update zachx121/roop, link roop_cache on Drive, install GPU swapper deps & models."""
+    import site
+    import tarfile
+
+    if not (ROOP_DIR / ".git").exists():
+        print("[Wan Studio] Cloning unified Pro Studio frontend (zachx121/roop)...", flush=True)
+        subprocess.run(["git", "clone", "--depth", "1", "https://github.com/zachx121/roop.git", str(ROOP_DIR)], check=True)
+    else:
+        subprocess.run(["git", "-C", str(ROOP_DIR), "pull", "--ff-only"], check=False)
+
+    # Link Roop persistent directories (models, heads, inputs, outputs, insightface, gfpgan)
+    if drive_mounted():
+        for sub in ("models", "insightface", "heads", "inputs", "outputs", "gfpgan_weights"):
+            (ROOP_DRIVE_CACHE / sub).mkdir(parents=True, exist_ok=True)
+        _link_dir(ROOP_DIR / "models", ROOP_DRIVE_CACHE / "models")
+        _link_dir(ROOP_DIR / "heads", ROOP_DRIVE_CACHE / "heads")
+        _link_dir(ROOP_DIR / "inputs", ROOP_DRIVE_CACHE / "inputs")
+        _link_dir(ROOP_DIR / "outputs", ROOP_DRIVE_CACHE / "outputs")
+        _link_dir(Path("/root/.insightface"), ROOP_DRIVE_CACHE / "insightface")
+        _link_dir(ROOP_DIR / "gfpgan" / "weights", ROOP_DRIVE_CACHE / "gfpgan_weights")
+
+    # Install Roop GPU inference deps if missing (onnxruntime-gpu, insightface, gfpgan + pure-python basicsr)
+    need_deps = False
+    for mod in ("onnxruntime", "insightface", "gfpgan"):
+        try:
+            __import__(mod)
+        except Exception:
+            need_deps = True
+            break
+    if need_deps:
+        print("[Wan Studio] Installing Roop GPU face-swapper dependencies (onnxruntime-gpu, insightface, gfpgan)...", flush=True)
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-q", "onnx", "onnxruntime-gpu", "insightface==0.7.3", "facexlib", "addict", "lmdb", "yapf"],
+            check=True,
+        )
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-q", "--no-deps", "gfpgan==1.3.8"],
+            check=True,
+        )
+
+    site_dir = Path(site.getsitepackages()[0])
+    basicsr_dst = site_dir / "basicsr"
+    if not basicsr_dst.exists():
+        print("[Wan Studio] Installing pure-Python basicsr 1.4.2 (torchvision compat patch)...", flush=True)
+        tmp_dir = Path("/tmp/basicsr_extract")
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        tar_path = tmp_dir / "basicsr-1.4.2.tar.gz"
+        urllib.request.urlretrieve("https://github.com/XPixelGroup/BasicSR/archive/refs/tags/v1.4.2.tar.gz", tar_path)
+        with tarfile.open(tar_path, "r:gz") as tf:
+            tf.extractall(tmp_dir)
+        shutil.copytree(next(tmp_dir.glob("BasicSR-*/basicsr")), basicsr_dst)
+        (basicsr_dst / "version.py").write_text("__version__ = '1.4.2'\n__gitsha__ = 'unknown'\nversion_info = (1, 4, 2)\n", encoding="utf-8")
+        deg_file = basicsr_dst / "data" / "degradations.py"
+        if deg_file.exists():
+            txt = deg_file.read_text(encoding="utf-8")
+            deg_file.write_text(
+                txt.replace(
+                    "from torchvision.transforms.functional_tensor import rgb_to_grayscale",
+                    "from torchvision.transforms.functional import rgb_to_grayscale",
+                ),
+                encoding="utf-8",
+            )
+
+    # Ensure core Roop swapper & enhancer weights exist in models/ (instant skip if cached in Drive)
+    models_dir = ROOP_DIR / "models"
+    models_dir.mkdir(parents=True, exist_ok=True)
+    roop_weights = [
+        (
+            "inswapper_128.onnx",
+            [
+                "https://huggingface.co/CountFloyd/deepfake/resolve/main/inswapper_128.onnx",
+                "https://huggingface.co/ezioruan/inswapper_128.onnx/resolve/main/inswapper_128.onnx",
+            ],
+        ),
+        (
+            "GFPGANv1.4.pth",
+            ["https://github.com/TencentARC/GFPGAN/releases/download/v1.3.4/GFPGANv1.4.pth"],
+        ),
+    ]
+    for fname, urls in roop_weights:
+        dst = models_dir / fname
+        if dst.is_file() and dst.stat().st_size > 10 * 1024 * 1024:
+            continue
+        for url in urls:
+            try:
+                print(f"[Wan Studio] Downloading Roop weight {fname}...", flush=True)
+                subprocess.run(["curl", "-fsSL", "-o", str(dst), url], check=True)
+                if dst.is_file() and dst.stat().st_size > 10 * 1024 * 1024:
+                    break
+            except Exception as e:
+                print(f"[Wan Studio] Retry {fname} ({e})", flush=True)
 
 
 def start_tunnel(cloudflared_bin: str, port: int, log_path: str) -> str:
@@ -308,19 +408,16 @@ def main():
     unified_ready = False
     if UNIFIED_ROOP_UI:
         try:
-            if not (ROOP_DIR / ".git").exists():
-                print("[Wan Studio] Cloning unified Pro Studio frontend (zachx121/roop)...", flush=True)
-                subprocess.run(["git", "clone", "--depth", "1", "https://github.com/zachx121/roop.git", str(ROOP_DIR)], check=True)
-            else:
-                subprocess.run(["git", "-C", str(ROOP_DIR), "pull", "--ff-only"], check=False)
-
-            data_root = str(DRIVE_CACHE if drive_mounted() else COMFYUI_DIR)
+            setup_roop_environment()
+            data_root = str(ROOP_DRIVE_CACHE if drive_mounted() else ROOP_DIR)
             roop_env = env.copy()
             roop_env["WAN_BACKEND_URL"] = "http://127.0.0.1:7860"
             subprocess.Popen(
                 [
                     sys.executable, "-u", str(ROOP_DIR / "run_studio.py"),
                     "--host", "127.0.0.1", "--port", "6006",
+                    "--provider", "cuda",
+                    "--threads", str(ROOP_THREADS),
                     "--data-dir", data_root,
                     "--wan-url", "http://127.0.0.1:7860",
                 ],
