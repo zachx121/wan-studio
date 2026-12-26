@@ -2,7 +2,7 @@
 import random
 from typing import Any, Dict, List, Optional
 
-from .config import DEFAULT_QWEN_MODELS, DEFAULT_WAN_MODELS
+from .config import DEFAULT_QWEN_EDIT_MODELS, DEFAULT_QWEN_MODELS, DEFAULT_WAN_MODELS
 
 
 def _normalize_seed(seed: Optional[int]) -> int:
@@ -382,4 +382,90 @@ def build_qwen_t2i_workflow(
         },
     }
 
+    return wf
+
+
+def build_qwen_edit_workflow(
+    image1: str,
+    positive_prompt: str,
+    image2: Optional[str] = None,
+    image3: Optional[str] = None,
+    negative_prompt: str = "",
+    width: int = 896,
+    height: int = 1152,
+    use_lightning: bool = True,
+    steps: Optional[int] = None,
+    cfg: Optional[float] = None,
+    shift: float = 3.0,
+    seed: Optional[int] = None,
+    loras: Optional[List[Dict[str, Any]]] = None,
+    models: Optional[Dict[str, str]] = None,
+    filename_prefix: str = "qwen_edit/Qwen_Edit",
+) -> Dict[str, Any]:
+    """
+    Build native ComfyUI API workflow for Qwen-Image-Edit-2509 (multi-image character/outfit fusion & 3-view).
+    Uses official ComfyUI native nodes:
+      - UNETLoader, CLIPLoader (type="qwen_image"), VAELoader, LoadImage (1..3)
+      - LoraLoaderModelOnly, ModelSamplingAuraFlow, CFGNorm
+      - TextEncodeQwenImageEditPlus, EmptySD3LatentImage, KSampler, VAEDecode, SaveImage
+    """
+    m = {**DEFAULT_QWEN_EDIT_MODELS, **(models or {})}
+    actual_seed = _normalize_seed(seed)
+    total_steps = int(steps) if steps else (4 if use_lightning else 20)
+    actual_cfg = float(cfg) if cfg is not None else (1.0 if use_lightning else 4.0)
+
+    active_loras: List[Dict[str, Any]] = []
+    if use_lightning:
+        active_loras.append({"name": m["lightning_lora"], "strength": 1.0})
+    active_loras.extend(loras or [])
+
+    wf: Dict[str, Any] = {
+        "1": {
+            "class_type": "CLIPLoader",
+            "inputs": {"clip_name": m["text_encoder"], "type": "qwen_image", "device": "default"},
+        },
+        "2": {"class_type": "VAELoader", "inputs": {"vae_name": m["vae"]}},
+        "3": {"class_type": "UNETLoader", "inputs": {"unet_name": m["unet"], "weight_dtype": "default"}},
+        "4": {"class_type": "LoadImage", "inputs": {"image": image1}},
+    }
+    enc_imgs: Dict[str, Any] = {"image1": ["4", 0]}
+    if image2:
+        wf["5"] = {"class_type": "LoadImage", "inputs": {"image": image2}}
+        enc_imgs["image2"] = ["5", 0]
+    if image3:
+        wf["6"] = {"class_type": "LoadImage", "inputs": {"image": image3}}
+        enc_imgs["image3"] = ["6", 0]
+
+    model_ref, _ = _attach_lora_chain(wf, 100, ["3", 0], active_loras)
+    wf["10"] = {"class_type": "ModelSamplingAuraFlow", "inputs": {"shift": float(shift), "model": model_ref}}
+    wf["11"] = {"class_type": "CFGNorm", "inputs": {"strength": 1.0, "model": ["10", 0]}}
+    wf["12"] = {
+        "class_type": "TextEncodeQwenImageEditPlus",
+        "inputs": {"clip": ["1", 0], "vae": ["2", 0], "prompt": positive_prompt, **enc_imgs},
+    }
+    wf["13"] = {
+        "class_type": "TextEncodeQwenImageEditPlus",
+        "inputs": {"clip": ["1", 0], "vae": ["2", 0], "prompt": negative_prompt.strip() if negative_prompt else "", **enc_imgs},
+    }
+    wf["14"] = {
+        "class_type": "EmptySD3LatentImage",
+        "inputs": {"width": int(width), "height": int(height), "batch_size": 1},
+    }
+    wf["15"] = {
+        "class_type": "KSampler",
+        "inputs": {
+            "seed": actual_seed,
+            "steps": total_steps,
+            "cfg": actual_cfg,
+            "sampler_name": "euler",
+            "scheduler": "simple",
+            "denoise": 1.0,
+            "model": ["11", 0],
+            "positive": ["12", 0],
+            "negative": ["13", 0],
+            "latent_image": ["14", 0],
+        },
+    }
+    wf["16"] = {"class_type": "VAEDecode", "inputs": {"samples": ["15", 0], "vae": ["2", 0]}}
+    wf["17"] = {"class_type": "SaveImage", "inputs": {"images": ["16", 0], "filename_prefix": filename_prefix}}
     return wf

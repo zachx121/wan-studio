@@ -253,6 +253,35 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 res["workflow"] = wf
                 return self._send_json(res, status=200 if res.get("ok") else 502)
 
+            if path in ("/api/generate/edit", "/api/wan/generate/edit"):
+                image1 = (body.get("image1") or "").strip()
+                if not image1:
+                    return self._send_json({"ok": False, "error": "请先提供主参考图 image1"}, status=400)
+                wf = workflows.build_qwen_edit_workflow(
+                    image1=image1,
+                    image2=(body.get("image2") or "").strip() or None,
+                    image3=(body.get("image3") or "").strip() or None,
+                    positive_prompt=body.get("prompt", ""),
+                    negative_prompt=body.get("negative_prompt", ""),
+                    width=int(body.get("width", 896)),
+                    height=int(body.get("height", 1152)),
+                    use_lightning=bool(body.get("use_lightning", True)),
+                    steps=body.get("steps"),
+                    cfg=body.get("cfg"),
+                    shift=float(body.get("shift", 3.0)),
+                    seed=body.get("seed"),
+                    loras=body.get("loras", []),
+                    filename_prefix=body.get("filename_prefix", "qwen_edit/Qwen_Edit"),
+                )
+                if body.get("dry_run"):
+                    return self._send_json({"ok": True, "workflow": wf})
+                res = comfy_client.client.queue_prompt(wf)
+                if res.get("ok") and res.get("prompt_id"):
+                    res["job_id"] = res["prompt_id"]
+                    wan_jobs.tracker.register_generation(res["prompt_id"], "qwen_edit", "Qwen_Edit.png", engine="Qwen-Image-Edit")
+                res["workflow"] = wf
+                return self._send_json(res, status=200 if res.get("ok") else 502)
+
             if path in ("/api/generate/i2v", "/api/wan/generate/i2v"):
                 start_image = body.get("start_image", "").strip()
                 if not start_image:
