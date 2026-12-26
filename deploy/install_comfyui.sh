@@ -110,11 +110,11 @@ fi
 
 if has_preset "scail2"; then
   echo "[Wan Studio] Downloading SCAIL-2 14B FP8 + DPO LoRA + SAM 3.1 + LightX2V (2026 Motion Transfer)..."
-  dl "https://huggingface.co/Comfy-Org/SCAIL-2/resolve/main/split_files/diffusion_models/wan2.1_14B_SCAIL_2_fp8_scaled.safetensors" \
+  dl "https://huggingface.co/Comfy-Org/SCAIL-2/resolve/main/diffusion_models/wan2.1_14B_SCAIL_2_fp8_scaled.safetensors" \
      "$MODELS_DIR/diffusion_models/wan2.1_14B_SCAIL_2_fp8_scaled.safetensors"
-  dl "https://huggingface.co/Comfy-Org/SCAIL-2/resolve/main/split_files/loras/wan2.1_SCAIL_2_DPO_lora_bf16.safetensors" \
+  dl "https://huggingface.co/Comfy-Org/SCAIL-2/resolve/main/loras/wan2.1_SCAIL_2_DPO_lora_bf16.safetensors" \
      "$MODELS_DIR/loras/wan2.1_SCAIL_2_DPO_lora_bf16.safetensors"
-  dl "https://huggingface.co/Comfy-Org/sam3.1/resolve/main/sam3.1_multiplex_fp16.safetensors" \
+  dl "https://huggingface.co/Comfy-Org/sam3.1/resolve/main/checkpoints/sam3.1_multiplex_fp16.safetensors" \
      "$MODELS_DIR/checkpoints/sam3.1_multiplex_fp16.safetensors"
   dl "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors" \
      "$MODELS_DIR/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors"

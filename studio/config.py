@@ -211,20 +211,20 @@ MODEL_PACKS = {
             {
                 "subdir": "diffusion_models",
                 "filename": "wan2.1_14B_SCAIL_2_fp8_scaled.safetensors",
-                "url": "https://huggingface.co/Comfy-Org/SCAIL-2/resolve/main/split_files/diffusion_models/wan2.1_14B_SCAIL_2_fp8_scaled.safetensors",
-                "size_gb": 17.69,
+                "url": "https://huggingface.co/Comfy-Org/SCAIL-2/resolve/main/diffusion_models/wan2.1_14B_SCAIL_2_fp8_scaled.safetensors",
+                "size_gb": 16.48,
             },
             {
                 "subdir": "loras",
                 "filename": "wan2.1_SCAIL_2_DPO_lora_bf16.safetensors",
-                "url": "https://huggingface.co/Comfy-Org/SCAIL-2/resolve/main/split_files/loras/wan2.1_SCAIL_2_DPO_lora_bf16.safetensors",
-                "size_gb": 1.23,
+                "url": "https://huggingface.co/Comfy-Org/SCAIL-2/resolve/main/loras/wan2.1_SCAIL_2_DPO_lora_bf16.safetensors",
+                "size_gb": 1.14,
             },
             {
                 "subdir": "checkpoints",
                 "filename": "sam3.1_multiplex_fp16.safetensors",
-                "url": "https://huggingface.co/Comfy-Org/sam3.1/resolve/main/sam3.1_multiplex_fp16.safetensors",
-                "size_gb": 1.75,
+                "url": "https://huggingface.co/Comfy-Org/sam3.1/resolve/main/checkpoints/sam3.1_multiplex_fp16.safetensors",
+                "size_gb": 1.63,
             },
             {
                 "subdir": "text_encoders",
