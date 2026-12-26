@@ -29,6 +29,8 @@ MODEL_PRESET = os.environ.get("MODEL_PRESET", "wan")  # wan | qwen | all | none
 #   "drive_symlink":       legacy symlink directly to Drive FUSE (0 local disk, slower ~35 MB/s cold load)
 MODEL_STORAGE_MODE = os.environ.get("MODEL_STORAGE_MODE", "nvme_auto").lower()
 LOCAL_MODEL_SOURCE = os.environ.get("LOCAL_MODEL_SOURCE", "hf").lower()  # hf | drive
+UNIFIED_ROOP_UI = os.environ.get("UNIFIED_ROOP_UI", "1") != "0"
+ROOP_DIR = Path(os.environ.get("ROOP_DIR", "/content/roop"))
 REPO_DIR = Path(os.environ.get("WAN_STUDIO_DIR", "/content/wan-studio"))
 COMFYUI_DIR = Path(os.environ.get("COMFYUI_DIR", "/content/ComfyUI"))
 DRIVE_CACHE = Path(os.environ.get("WAN_DRIVE_CACHE", "/content/drive/MyDrive/wan_studio_cache"))
@@ -294,14 +296,57 @@ def main():
     for _ in range(15):
         time.sleep(0.5)
         try:
-            with urllib.request.urlopen("http://127.0.0.1:7860/api/status", timeout=2) as r:
+            with urllib.request.urlopen("http://127.0.0.1:7860/api/wan/health", timeout=2) as r:
                 if r.status == 200:
                     studio_ready = True
                     break
         except Exception:
             pass
 
+    # 6. Optionally start Unified Pro Studio Frontend (roop/run_studio.py :6006 -> proxies /api/wan/* to :7860)
+    unified_public_url = ""
+    unified_ready = False
+    if UNIFIED_ROOP_UI:
+        try:
+            if not (ROOP_DIR / ".git").exists():
+                print("[Wan Studio] Cloning unified Pro Studio frontend (zachx121/roop)...", flush=True)
+                subprocess.run(["git", "clone", "--depth", "1", "https://github.com/zachx121/roop.git", str(ROOP_DIR)], check=True)
+            else:
+                subprocess.run(["git", "-C", str(ROOP_DIR), "pull", "--ff-only"], check=False)
+
+            data_root = str(DRIVE_CACHE if drive_mounted() else COMFYUI_DIR)
+            roop_env = env.copy()
+            roop_env["WAN_BACKEND_URL"] = "http://127.0.0.1:7860"
+            subprocess.Popen(
+                [
+                    sys.executable, "-u", str(ROOP_DIR / "run_studio.py"),
+                    "--host", "127.0.0.1", "--port", "6006",
+                    "--data-dir", data_root,
+                    "--wan-url", "http://127.0.0.1:7860",
+                ],
+                cwd=str(ROOP_DIR),
+                env=roop_env,
+                stdout=open("/content/unified_studio.log", "w"),
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            for _ in range(20):
+                time.sleep(0.5)
+                try:
+                    with urllib.request.urlopen("http://127.0.0.1:6006/api/wan/health", timeout=2) as r:
+                        if r.status == 200:
+                            unified_ready = True
+                            break
+                except Exception:
+                    pass
+            if unified_ready:
+                unified_public_url = start_tunnel(cf, 6006, "/content/cf_unified.log")
+        except Exception as e:
+            print(f"[Wan Studio] Unified frontend skipped ({e}); fallback to standalone Wan Studio.", flush=True)
+
     print("=" * 64, flush=True)
+    if unified_public_url:
+        print(f"  Unified Pro Studio: {unified_public_url} ({'READY' if unified_ready else 'STARTING'})", flush=True)
     print(f"  Wan Studio URL:     {studio_public_url} ({'READY' if studio_ready else 'STARTING'})", flush=True)
     print(f"  ComfyUI Canvas URL: {comfy_public_url} ({'READY' if comfy_ready else 'STARTING'})", flush=True)
     print(f"  Storage Mode:       {MODEL_STORAGE_MODE} (source={LOCAL_MODEL_SOURCE})", flush=True)
