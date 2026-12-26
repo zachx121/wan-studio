@@ -64,7 +64,7 @@ dl() {
   fi
   echo "  [download] $(basename "$dest") ..."
   if command -v aria2c >/dev/null 2>&1; then
-    aria2c -x 8 -s 8 -k 1M --continue=true -d "$(dirname "$dest")" -o "$(basename "$dest")" "$url"
+    aria2c --console-log-level=warn --summary-interval=15 -x 8 -s 8 -k 1M --continue=true -d "$(dirname "$dest")" -o "$(basename "$dest")" "$url"
   else
     curl -L --fail --retry 3 -C - -o "$dest" "$url"
   fi
