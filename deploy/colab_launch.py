@@ -1,12 +1,16 @@
 """Google Colab one-shot launcher for Wan Studio (:7860) + Native ComfyUI (:8188).
 
-Features:
-- Reuses pre-synced models, ComfyUI snapshot, pip wheels, and cloudflared from Google Drive
-  (/content/drive/MyDrive/wan_studio_cache) to avoid wasting GPU compute units on downloads
-- Persists outputs, inputs, and all model/LoRA folders in Google Drive
-- Auto-arms a safety auto-shutdown timer (default 3 hours) via google.colab.runtime.unassign()
-- Exposes BOTH Wan Studio and Native ComfyUI Canvas via Cloudflare Quick Tunnels (zero signup)
+Performance & Persistence Design:
+- Keeps outputs, inputs, and user LoRAs symlinked to Google Drive (/content/drive/MyDrive/wan_studio_cache)
+  so generated assets and custom Civitai/HF LoRAs persist across sessions.
+- Stores large multi-GB base weights (diffusion_models / text_encoders / vae) on LOCAL Colab NVMe SSD
+  (/content/ComfyUI/models) to avoid 35 MB/s Google Drive FUSE read bottlenecks (10x faster model loading!).
+  Populates local NVMe either via high-speed 16-connection aria2c from HuggingFace (~180 MB/s, default)
+  or parallel multi-thread copy from Drive cache (LOCAL_MODEL_SOURCE=drive).
+- Reuses Drive-cached ComfyUI snapshot, pip_wheels, and cloudflared binary.
+- Exposes BOTH Wan Studio and Native ComfyUI Canvas via Cloudflare Quick Tunnels (zero signup).
 """
+import concurrent.futures
 import os
 import re
 import shutil
@@ -14,14 +18,22 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 AUTO_STOP_HOURS = float(os.environ.get("AUTO_STOP_HOURS", "3"))
 MODEL_PRESET = os.environ.get("MODEL_PRESET", "wan")  # wan | qwen | all | none
+# Model storage mode on Colab:
+#   "nvme_auto" (default): large models on local /content NVMe SSD; populates via fast parallel Drive copy
+#                          if cached on Drive AND LOCAL_MODEL_SOURCE=drive, otherwise fast 16-conn aria2c HF!
+#   "drive_symlink":       legacy symlink directly to Drive FUSE (0 local disk, slower ~35 MB/s cold load)
+MODEL_STORAGE_MODE = os.environ.get("MODEL_STORAGE_MODE", "nvme_auto").lower()
+LOCAL_MODEL_SOURCE = os.environ.get("LOCAL_MODEL_SOURCE", "hf").lower()  # hf | drive
 REPO_DIR = Path(os.environ.get("WAN_STUDIO_DIR", "/content/wan-studio"))
 COMFYUI_DIR = Path(os.environ.get("COMFYUI_DIR", "/content/ComfyUI"))
 DRIVE_CACHE = Path(os.environ.get("WAN_DRIVE_CACHE", "/content/drive/MyDrive/wan_studio_cache"))
-MODEL_SUBDIRS = ("diffusion_models", "text_encoders", "vae", "loras", "checkpoints")
+LARGE_MODEL_SUBDIRS = ("diffusion_models", "text_encoders", "vae", "checkpoints")
+PERSIST_MODEL_SUBDIRS = ("loras",)
 
 
 def arm_auto_shutdown(hours: float):
@@ -45,6 +57,13 @@ def drive_mounted() -> bool:
     return Path("/content/drive/MyDrive").exists()
 
 
+def ensure_aria2():
+    if shutil.which("aria2c"):
+        return
+    subprocess.run(["apt-get", "-qq", "update"], check=False)
+    subprocess.run(["apt-get", "-qq", "install", "-y", "aria2"], check=False)
+
+
 def restore_comfyui_snapshot():
     """Unpack cached ComfyUI + ComfyUI-Manager tarball from Drive if available."""
     if (COMFYUI_DIR / "main.py").exists():
@@ -56,41 +75,104 @@ def restore_comfyui_snapshot():
         subprocess.run(["tar", "-xzf", str(tarball), "-C", str(COMFYUI_DIR.parent)], check=True)
 
 
-def setup_drive_links():
+def _link_dir(dst: Path, src: Path):
+    src.mkdir(parents=True, exist_ok=True)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.is_symlink():
+        if dst.resolve() == src.resolve():
+            return
+        dst.unlink()
+    elif dst.exists():
+        for item in dst.iterdir():
+            target = src / item.name
+            if not target.exists():
+                shutil.move(str(item), str(target))
+        shutil.rmtree(dst, ignore_errors=True)
+    dst.symlink_to(src)
+
+
+def _parallel_copy_drive_models_to_nvme():
+    """Copy Drive-cached large models to local /content NVMe SSD using parallel streams."""
+    if not drive_mounted():
+        return
+    tasks = []
+    for msub in LARGE_MODEL_SUBDIRS:
+        src_dir = DRIVE_CACHE / "models" / msub
+        dst_dir = COMFYUI_DIR / "models" / msub
+        # If dst_dir was previously a symlink, replace with real local directory
+        if dst_dir.is_symlink():
+            dst_dir.unlink()
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        if not src_dir.is_dir():
+            continue
+        for f in sorted(src_dir.iterdir()):
+            if not f.is_file() or f.name.startswith("."):
+                continue
+            if MODEL_PRESET == "wan" and "qwen" in f.name.lower():
+                continue
+            if MODEL_PRESET == "qwen" and ("wan" in f.name.lower() or "umt5" in f.name.lower()):
+                continue
+            dst = dst_dir / f.name
+            if dst.is_file() and dst.stat().st_size == f.stat().st_size:
+                print(f"  [nvme-hit] {msub}/{f.name}", flush=True)
+                continue
+            tasks.append((f, dst, msub))
+
+    if not tasks:
+        return
+
+    total_gb = sum(f.stat().st_size for f, _, _ in tasks) / (1024 ** 3)
+    print(
+        f"[Wan Studio] Parallel-copying {len(tasks)} cached models ({total_gb:.1f} GiB) from Drive -> local NVMe SSD...",
+        flush=True,
+    )
+    t0 = time.time()
+
+    def _copy_one(item):
+        src, dst, msub = item
+        tmp = dst.with_suffix(dst.suffix + ".tmp")
+        st = time.time()
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dst)
+        gb = dst.stat().st_size / (1024 ** 3)
+        dt = max(0.1, time.time() - st)
+        print(f"  [nvme-ready] {msub}/{src.name} ({gb:.2f} GiB in {dt:.1f}s, {gb * 1024 / dt:.0f} MiB/s)", flush=True)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(_copy_one, tasks))
+    print(f"[Wan Studio] Local NVMe model staging done in {time.time() - t0:.1f}s!", flush=True)
+
+
+def setup_storage():
     if not drive_mounted():
         print("[Wan Studio] Google Drive not mounted; using ephemeral /content storage.", flush=True)
         return
 
-    for sub in ("outputs", "inputs"):
-        (DRIVE_CACHE / sub).mkdir(parents=True, exist_ok=True)
-    for msub in MODEL_SUBDIRS:
-        (DRIVE_CACHE / "models" / msub).mkdir(parents=True, exist_ok=True)
+    # Always persist outputs, inputs, and user LoRAs in Google Drive
+    _link_dir(COMFYUI_DIR / "output", DRIVE_CACHE / "outputs")
+    _link_dir(COMFYUI_DIR / "input", DRIVE_CACHE / "inputs")
+    for msub in PERSIST_MODEL_SUBDIRS:
+        _link_dir(COMFYUI_DIR / "models" / msub, DRIVE_CACHE / "models" / msub)
 
-    # Link outputs, inputs, and all model folders to Drive BEFORE install_comfyui.sh runs
-    # so pre-downloaded weights are immediately recognized and skipped.
-    link_map = [
-        (COMFYUI_DIR / "output", DRIVE_CACHE / "outputs"),
-        (COMFYUI_DIR / "input", DRIVE_CACHE / "inputs"),
-    ]
-    for msub in MODEL_SUBDIRS:
-        link_map.append((COMFYUI_DIR / "models" / msub, DRIVE_CACHE / "models" / msub))
-
-    for dst, src in link_map:
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        if dst.is_symlink():
-            if dst.resolve() == src.resolve():
-                continue
-            dst.unlink()
-        elif dst.exists():
-            # Move any non-conflicting files into Drive before replacing with symlink
-            for item in dst.iterdir():
-                target = src / item.name
-                if not target.exists():
-                    shutil.move(str(item), str(target))
-            shutil.rmtree(dst, ignore_errors=True)
-        dst.symlink_to(src)
-
-    print(f"[Wan Studio] Linked models/outputs/inputs -> {DRIVE_CACHE}", flush=True)
+    if MODEL_STORAGE_MODE == "drive_symlink":
+        for msub in LARGE_MODEL_SUBDIRS:
+            _link_dir(COMFYUI_DIR / "models" / msub, DRIVE_CACHE / "models" / msub)
+        print(f"[Wan Studio] Linked ALL models/outputs/inputs -> {DRIVE_CACHE} (drive_symlink mode)", flush=True)
+    else:
+        # Ensure large model dirs are real local NVMe directories (NOT FUSE symlinks!)
+        for msub in LARGE_MODEL_SUBDIRS:
+            d = COMFYUI_DIR / "models" / msub
+            if d.is_symlink():
+                d.unlink()
+            d.mkdir(parents=True, exist_ok=True)
+        if LOCAL_MODEL_SOURCE == "drive":
+            _parallel_copy_drive_models_to_nvme()
+        else:
+            ensure_aria2()
+            print(
+                f"[Wan Studio] Local NVMe mode: outputs/inputs/loras -> Drive; large models -> local /content SSD via fast aria2c HF",
+                flush=True,
+            )
 
 
 def ensure_cloudflared() -> str:
@@ -141,11 +223,11 @@ def start_tunnel(cloudflared_bin: str, port: int, log_path: str) -> str:
 def main():
     arm_auto_shutdown(AUTO_STOP_HOURS)
 
-    # 1. Restore cached ComfyUI snapshot & link Drive models/outputs/inputs BEFORE install
+    # 1. Restore cached ComfyUI snapshot & configure hybrid NVMe + Drive storage BEFORE install
     restore_comfyui_snapshot()
-    setup_drive_links()
+    setup_storage()
 
-    # 2. Install/verify ComfyUI dependencies & any missing models
+    # 2. Install/verify ComfyUI dependencies & download any missing models (into local NVMe SSD!)
     env = os.environ.copy()
     env["COMFYUI_DIR"] = str(COMFYUI_DIR)
     env["COMFYUI_MODELS_DIR"] = str(COMFYUI_DIR / "models")
@@ -154,9 +236,6 @@ def main():
         env["PIP_WHEEL_CACHE"] = str(wheel_cache)
 
     subprocess.run(["bash", str(REPO_DIR / "deploy" / "install_comfyui.sh"), MODEL_PRESET], env=env, check=True)
-
-    # Ensure Drive links remain intact after install
-    setup_drive_links()
 
     # 3. Start ComfyUI (:8188) and wait until ready
     comfy_args = [
@@ -172,7 +251,6 @@ def main():
         start_new_session=True,
     )
 
-    import urllib.request
     comfy_ready = False
     print("[Wan Studio] Waiting for ComfyUI (:8188) to initialize...", flush=True)
     for _ in range(90):
@@ -226,6 +304,7 @@ def main():
     print("=" * 64, flush=True)
     print(f"  Wan Studio URL:     {studio_public_url} ({'READY' if studio_ready else 'STARTING'})", flush=True)
     print(f"  ComfyUI Canvas URL: {comfy_public_url} ({'READY' if comfy_ready else 'STARTING'})", flush=True)
+    print(f"  Storage Mode:       {MODEL_STORAGE_MODE} (source={LOCAL_MODEL_SOURCE})", flush=True)
     print(f"  Drive Cache:        {DRIVE_CACHE if drive_mounted() else 'disabled'}", flush=True)
     print(f"  Auto-stop timer:    {AUTO_STOP_HOURS}h", flush=True)
     print("=" * 64, flush=True)
