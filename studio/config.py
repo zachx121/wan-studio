@@ -107,6 +107,31 @@ MODEL_PACKS = {
             },
         ],
     },
+    "qwen_image_edit": {
+        "name": "Qwen-Image-Edit-2509 多图融合换装/三视图套件",
+        "desc": "支持多参考图融合（人物+服装+三视图），复用 Qwen 2.5 VL + VAE，内置 4步加速 LoRA 与商业商拍解封 LoRA",
+        "total_gb": 21.5,
+        "files": [
+            {
+                "subdir": "diffusion_models",
+                "filename": "qwen_image_edit_2509_fp8_e4m3fn.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/Qwen-Image-Edit_ComfyUI/resolve/main/split_files/diffusion_models/qwen_image_edit_2509_fp8_e4m3fn.safetensors",
+                "size_gb": 19.03,
+            },
+            {
+                "subdir": "loras",
+                "filename": "Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16.safetensors",
+                "url": "https://huggingface.co/lightx2v/Qwen-Image-Lightning/resolve/main/Qwen-Image-Edit-2509/Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16.safetensors",
+                "size_gb": 0.79,
+            },
+            {
+                "subdir": "loras",
+                "filename": "qwen-image-edit-plus-nsfw-lora.safetensors",
+                "url": "https://huggingface.co/ScottzillaSystems/qwen-image-edit-plus-nsfw-lora/resolve/main/qwen-image-edit-plus-nsfw-lora.safetensors",
+                "size_gb": 0.59,
+            },
+        ],
+    },
 }
 
 DEFAULT_WAN_MODELS = {
@@ -123,4 +148,12 @@ DEFAULT_QWEN_MODELS = {
     "text_encoder": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
     "vae": "qwen_image_vae.safetensors",
     "lightning_lora": "Qwen-Image-Lightning-4steps-V2.0-bf16.safetensors",
+}
+
+DEFAULT_QWEN_EDIT_MODELS = {
+    "unet": "qwen_image_edit_2509_fp8_e4m3fn.safetensors",
+    "text_encoder": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
+    "vae": "qwen_image_vae.safetensors",
+    "lightning_lora": "Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16.safetensors",
+    "unrestricted_lora": "qwen-image-edit-plus-nsfw-lora.safetensors",
 }

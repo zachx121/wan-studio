@@ -63,14 +63,26 @@ if [ "$PRESET" = "wan" ] || [ "$PRESET" = "all" ]; then
   dl "$HF_WAN/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors"     "$MODELS_DIR/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors"
 fi
 
-if [ "$PRESET" = "qwen" ] || [ "$PRESET" = "all" ]; then
+if [ "$PRESET" = "qwen" ] || [ "$PRESET" = "edit" ] || [ "$PRESET" = "all" ]; then
   echo "[Wan Studio] Downloading Qwen-Image FP8 + 4-step Lightning LoRA (Public HF)..."
   HF_QWEN="https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files"
-  dl "$HF_QWEN/diffusion_models/qwen_image_fp8_e4m3fn.safetensors"     "$MODELS_DIR/diffusion_models/qwen_image_fp8_e4m3fn.safetensors"
+  if [ "$PRESET" != "edit" ]; then
+    dl "$HF_QWEN/diffusion_models/qwen_image_fp8_e4m3fn.safetensors"     "$MODELS_DIR/diffusion_models/qwen_image_fp8_e4m3fn.safetensors"
+  fi
   dl "$HF_QWEN/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors"    "$MODELS_DIR/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors"
   dl "$HF_QWEN/vae/qwen_image_vae.safetensors"                         "$MODELS_DIR/vae/qwen_image_vae.safetensors"
   dl "https://huggingface.co/lightx2v/Qwen-Image-Lightning/resolve/main/Qwen-Image-Lightning-4steps-V2.0-bf16.safetensors" \
      "$MODELS_DIR/loras/Qwen-Image-Lightning-4steps-V2.0-bf16.safetensors"
+fi
+
+if [ "$PRESET" = "edit" ] || [ "$PRESET" = "all" ]; then
+  echo "[Wan Studio] Downloading Qwen-Image-Edit-2509 + 4-step Lightning + Commercial Uncensored LoRA (Public HF)..."
+  dl "https://huggingface.co/Comfy-Org/Qwen-Image-Edit_ComfyUI/resolve/main/split_files/diffusion_models/qwen_image_edit_2509_fp8_e4m3fn.safetensors" \
+     "$MODELS_DIR/diffusion_models/qwen_image_edit_2509_fp8_e4m3fn.safetensors"
+  dl "https://huggingface.co/lightx2v/Qwen-Image-Lightning/resolve/main/Qwen-Image-Edit-2509/Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16.safetensors" \
+     "$MODELS_DIR/loras/Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16.safetensors"
+  dl "https://huggingface.co/ScottzillaSystems/qwen-image-edit-plus-nsfw-lora/resolve/main/qwen-image-edit-plus-nsfw-lora.safetensors" \
+     "$MODELS_DIR/loras/qwen-image-edit-plus-nsfw-lora.safetensors"
 fi
 
 echo "[Wan Studio] ComfyUI setup complete!"
