@@ -46,9 +46,11 @@ else
 fi
 
 # Lightweight deps for comfyui_controlnet_aux (DWPreprocessor pose extraction for Wan 2.2 Animate)
+# Exclude mediapipe/numpy/opencv to avoid Python 3.13 wheel failures aborting the whole pip install
 if [ -f "$CTRL_AUX_DIR/requirements.txt" ]; then
-  grep -viE '^(torch|torchvision|torchaudio|triton|nvidia-|opencv)([ =<>!~]|$)' "$CTRL_AUX_DIR/requirements.txt" > /tmp/ctrl_aux_reqs.txt || true
+  grep -viE '^(torch|torchvision|torchaudio|triton|nvidia-|opencv|numpy|mediapipe)([ =<>!~]|$)' "$CTRL_AUX_DIR/requirements.txt" > /tmp/ctrl_aux_reqs.txt || true
   python3 -m pip install -q "${PIP_EXTRA_ARGS[@]}" -r /tmp/ctrl_aux_reqs.txt || true
+  python3 -m pip install -q "${PIP_EXTRA_ARGS[@]}" addict yacs omegaconf einops scikit-image fvcore timm || true
 fi
 
 mkdir -p "$MODELS_DIR/diffusion_models" "$MODELS_DIR/text_encoders" "$MODELS_DIR/vae" "$MODELS_DIR/loras" "$MODELS_DIR/clip_vision"
