@@ -1,5 +1,6 @@
 """Background model & LoRA downloader (HuggingFace + Civitai with optional token)."""
 import os
+import re
 import threading
 import time
 import urllib.parse
@@ -99,10 +100,11 @@ class DownloadManager:
 
             req = urllib.request.Request(req_url, headers=headers)
             with urllib.request.urlopen(req, timeout=60) as resp:
-                # Honor Content-Disposition filename if present (especially for Civitai)
+                # Honor Content-Disposition filename cleanly (strip trailing ; and quotes)
                 cd = resp.headers.get("Content-Disposition", "")
-                if "filename=" in cd:
-                    cd_name = cd.split("filename=")[-1].strip().strip('"').strip("'")
+                m_cd = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";\r\n]+)"?', cd, flags=re.IGNORECASE)
+                if m_cd:
+                    cd_name = urllib.parse.unquote(m_cd.group(1)).strip().strip('"').strip("'").rstrip(";")
                     cd_name = Path(cd_name).name.replace(" ", "_")
                     if cd_name and "." in cd_name:
                         filename = cd_name
