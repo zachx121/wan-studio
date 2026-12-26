@@ -1,14 +1,112 @@
 """Wan Studio HTTP server (zero external web framework dependencies)."""
+import hashlib
 import json
 import mimetypes
 import os
+import shutil
+import subprocess
 import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional, Tuple
 
 from . import assets, comfy_client, config, downloader, lora_inspector, telemetry, wan_jobs, workflows
+
+
+def _prepare_animate_driving_video(video_name: str, target_fps: int = 16) -> Tuple[str, Optional[int]]:
+    """
+    Pre-resample driving video to exact target_fps (default 16) via ffmpeg so WanAnimateToVideo
+    runs at 1.0x real-time speed with synced audio instead of 0.53x slow-motion on 30fps uploads.
+    Returns (comfy_input_filename, frame_count_or_None).
+    """
+    src = (config.INPUTS_DIR / Path(video_name).name).resolve()
+    if not src.is_file():
+        # Also check ComfyUI's native input directory if different from INPUTS_DIR
+        alt = (config.COMFYUI_DIR / "input" / Path(video_name).name).resolve()
+        if alt.is_file():
+            src = alt
+        else:
+            return video_name, None
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffmpeg_bin:
+        return video_name, None
+
+    def _probe_frames_and_fps(path: Path) -> Tuple[Optional[int], Optional[float]]:
+        if not ffprobe_bin:
+            return None, None
+        try:
+            out = subprocess.check_output(
+                [
+                    ffprobe_bin, "-v", "error", "-select_streams", "v:0",
+                    "-show_entries", "stream=r_frame_rate,nb_frames:format=duration",
+                    "-of", "json", str(path),
+                ],
+                text=True,
+                timeout=10,
+            )
+            info = json.loads(out)
+            stream = (info.get("streams") or [{}])[0]
+            fps_s = stream.get("r_frame_rate", "")
+            fps_val = None
+            if "/" in fps_s:
+                n, d = fps_s.split("/", 1)
+                if float(d) > 0:
+                    fps_val = float(n) / float(d)
+            nb = stream.get("nb_frames")
+            if nb and str(nb).isdigit() and int(nb) > 0:
+                return int(nb), fps_val
+            dur = float((info.get("format") or {}).get("duration") or 0)
+            if dur > 0 and fps_val:
+                return max(1, int(round(dur * fps_val))), fps_val
+        except Exception:
+            pass
+        return None, None
+
+    src_frames, src_fps = _probe_frames_and_fps(src)
+    # If already at target_fps (within 0.5 fps tolerance), use directly without re-encoding
+    if src_fps and abs(src_fps - float(target_fps)) <= 0.5:
+        return video_name, src_frames
+
+    st = src.stat()
+    tag = hashlib.md5(f"{src.name}:{st.st_size}:{int(st.st_mtime)}:{target_fps}".encode()).hexdigest()[:8]
+    out_name = f"{src.stem}_{target_fps}fps_{tag}.mp4"
+    out_path = config.INPUTS_DIR / out_name
+    if not out_path.is_file() or out_path.stat().st_size < 1024:
+        cmd = [
+            ffmpeg_bin, "-y", "-i", str(src),
+            "-vf", f"fps={int(target_fps)}",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k",
+            "-movflags", "+faststart",
+            str(out_path),
+        ]
+        try:
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+        except Exception:
+            return video_name, src_frames
+
+    # Ensure ComfyUI input dir has the resampled video if COMFYUI_DIR/input differs from INPUTS_DIR
+    comfy_input_dir = (config.COMFYUI_DIR / "input").resolve()
+    if comfy_input_dir.is_dir():
+        target_in_comfy = comfy_input_dir / out_name
+        if comfy_input_dir != config.INPUTS_DIR.resolve() and not target_in_comfy.is_file():
+            try:
+                shutil.copy2(out_path, target_in_comfy)
+            except Exception:
+                pass
+    else:
+        # Remote ComfyUI backend: push via /upload/image
+        try:
+            res = comfy_client.client.upload_image(out_path.read_bytes(), out_name, archive=False)
+            out_name = res.get("name", out_name)
+        except Exception:
+            pass
+
+    new_frames, _ = _probe_frames_and_fps(out_path)
+    return out_name, new_frames
 
 
 class WanStudioHandler(BaseHTTPRequestHandler):
@@ -283,6 +381,8 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                     seed=body.get("seed"),
                     loras=body.get("loras", []),
                     filename_prefix=body.get("filename_prefix", "qwen_edit/Qwen_Edit"),
+                    preserve_makeup=bool(body.get("preserve_makeup", False)),
+                    makeup_ref_slot=int(body["makeup_ref_slot"]) if body.get("makeup_ref_slot") in (1, 2, 3, "1", "2", "3") else None,
                 )
                 if body.get("dry_run"):
                     return self._send_json({"ok": True, "workflow": wf})
@@ -361,15 +461,18 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 drv_vid = (body.get("driving_video") or "").strip()
                 if not ref_img or not drv_vid:
                     return self._send_json({"ok": False, "error": "请先提供人物参考图 (reference_image) 与舞蹈驱动视频 (driving_video)"}, status=400)
+                target_fps = int(body.get("fps", 16))
+                dry_run = bool(body.get("dry_run"))
+                actual_vid, src_frames = (drv_vid, body.get("source_frame_count")) if dry_run else _prepare_animate_driving_video(drv_vid, target_fps=target_fps)
                 wf = workflows.build_wan22_animate_workflow(
                     reference_image=ref_img,
-                    driving_video=drv_vid,
+                    driving_video=actual_vid,
                     positive_prompt=body.get("prompt", ""),
                     negative_prompt=body.get("negative_prompt", ""),
                     width=int(body.get("width", 480)),
                     height=int(body.get("height", 832)),
                     length=int(body.get("length", 77)),
-                    fps=int(body.get("fps", 16)),
+                    fps=target_fps,
                     use_lightning=bool(body.get("use_lightning", True)),
                     use_relight=bool(body.get("use_relight", False)),
                     keep_audio=bool(body.get("keep_audio", True)),
@@ -379,8 +482,9 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                     seed=body.get("seed"),
                     loras=body.get("loras", []),
                     filename_prefix=body.get("filename_prefix", "wan22_animate/Wan22_Animate"),
+                    source_frame_count=src_frames,
                 )
-                if body.get("dry_run"):
+                if dry_run:
                     return self._send_json({"ok": True, "workflow": wf})
                 missing = downloader.downloader.missing_pack_files("wan22_animate", include_optional=False)
                 if missing:
