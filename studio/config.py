@@ -24,7 +24,7 @@ COMFYUI_PUBLIC_URL = os.environ.get("COMFYUI_PUBLIC_URL", "http://127.0.0.1:8188
 CIVITAI_API_TOKEN = os.environ.get("CIVITAI_API_TOKEN", "").strip()
 
 # Ensure local fallback directories exist
-for _d in (OUTPUTS_DIR, INPUTS_DIR, MODELS_DIR / "loras", MODELS_DIR / "diffusion_models", MODELS_DIR / "text_encoders", MODELS_DIR / "vae", MODELS_DIR / "clip_vision"):
+for _d in (OUTPUTS_DIR, INPUTS_DIR, MODELS_DIR / "loras", MODELS_DIR / "diffusion_models", MODELS_DIR / "text_encoders", MODELS_DIR / "vae", MODELS_DIR / "clip_vision", MODELS_DIR / "checkpoints"):
     try:
         _d.mkdir(parents=True, exist_ok=True)
     except Exception:
@@ -203,6 +203,92 @@ MODEL_PACKS = {
             },
         ],
     },
+    "scail2": {
+        "name": "SCAIL-2 14B 新一代动作迁移 / 实景换人套件 (2026 推荐)",
+        "desc": "端到端无骨架动作迁移 + SAM 3.1 实景房间融合 + DPO 精修 + LightX2V 10步甜点加速，人物/服装/手指/光影全面超越 Wan 2.2 Animate",
+        "total_gb": 29.0,
+        "files": [
+            {
+                "subdir": "diffusion_models",
+                "filename": "wan2.1_14B_SCAIL_2_fp8_scaled.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/SCAIL-2/resolve/main/split_files/diffusion_models/wan2.1_14B_SCAIL_2_fp8_scaled.safetensors",
+                "size_gb": 17.69,
+            },
+            {
+                "subdir": "loras",
+                "filename": "wan2.1_SCAIL_2_DPO_lora_bf16.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/SCAIL-2/resolve/main/split_files/loras/wan2.1_SCAIL_2_DPO_lora_bf16.safetensors",
+                "size_gb": 1.23,
+            },
+            {
+                "subdir": "checkpoints",
+                "filename": "sam3.1_multiplex_fp16.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/sam3.1/resolve/main/sam3.1_multiplex_fp16.safetensors",
+                "size_gb": 1.75,
+            },
+            {
+                "subdir": "text_encoders",
+                "filename": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+                "size_gb": 6.27,
+            },
+            {
+                "subdir": "vae",
+                "filename": "wan_2.1_vae.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors",
+                "size_gb": 0.24,
+            },
+            {
+                "subdir": "clip_vision",
+                "filename": "clip_vision_h.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/clip_vision/clip_vision_h.safetensors",
+                "size_gb": 1.26,
+            },
+            {
+                "subdir": "loras",
+                "filename": "lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors",
+                "url": "https://huggingface.co/Kijai/WanVideo_comfy/resolve/main/Lightx2v/lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors",
+                "size_gb": 0.69,
+            },
+        ],
+    },
+    "minimax_h3": {
+        "name": "MiniMax-H3 Ref2VA 33B 全模态动作参考 + 8步 Turbo 套件",
+        "desc": "原生 24fps 音画同步 + 多参考图/参考视频融合（int8_convrot 量化 + Qwen3-VL-32B NVFP4 + LightX2V 8步 v1.1 768p LoRA，需 40GB+ 显存）",
+        "total_gb": 39.1,
+        "files": [
+            {
+                "subdir": "diffusion_models",
+                "filename": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+                "size_gb": 19.53,
+            },
+            {
+                "subdir": "text_encoders",
+                "filename": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+                "size_gb": 14.61,
+            },
+            {
+                "subdir": "vae",
+                "filename": "minimax_h3_video_vae_int8_convrot.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_int8_convrot.safetensors",
+                "size_gb": 2.62,
+            },
+            {
+                "subdir": "vae",
+                "filename": "minimax_h3_audio_vae_fp32.safetensors",
+                "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors",
+                "size_gb": 0.56,
+            },
+            {
+                "subdir": "loras",
+                "filename": "minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors",
+                "url": "https://huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/main/minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors",
+                "size_gb": 1.82,
+            },
+        ],
+    },
 }
 
 DEFAULT_WAN_MODELS = {
@@ -236,4 +322,22 @@ DEFAULT_WAN_ANIMATE_MODELS = {
     "clip_vision": "clip_vision_h.safetensors",
     "lightning_lora": "lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors",
     "relight_lora": "WanAnimate_relight_lora_fp16.safetensors",
+}
+
+DEFAULT_SCAIL2_MODELS = {
+    "unet": "wan2.1_14B_SCAIL_2_fp8_scaled.safetensors",
+    "dpo_lora": "wan2.1_SCAIL_2_DPO_lora_bf16.safetensors",
+    "lightning_lora": "lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors",
+    "sam3_ckpt": "sam3.1_multiplex_fp16.safetensors",
+    "text_encoder": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    "vae": "wan_2.1_vae.safetensors",
+    "clip_vision": "clip_vision_h.safetensors",
+}
+
+DEFAULT_MINIMAX_H3_MODELS = {
+    "unet": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+    "text_encoder": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+    "video_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
+    "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
+    "turbo_lora": "minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors",
 }

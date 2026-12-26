@@ -219,7 +219,7 @@ class ComfyClient:
             return resp.read(), resp.headers.get("Content-Type", "application/octet-stream")
 
     def scan_local_models(self) -> Dict[str, List[Dict[str, Any]]]:
-        categories = ["diffusion_models", "text_encoders", "vae", "loras"]
+        categories = ["diffusion_models", "text_encoders", "vae", "loras", "checkpoints", "clip_vision"]
         out: Dict[str, List[Dict[str, Any]]] = {}
         for cat in categories:
             d = (MODELS_DIR / cat).resolve()

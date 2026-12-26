@@ -49,9 +49,11 @@ def classify_compatibility(
     combined = f"{bm_low} {hint_low}"
 
     # Identify model family from metadata + filename
-    if "qwen" in bm_low or ("qwen" in hint_low and "wan" not in combined):
+    if "minimax" in combined or "hailuo" in combined or re.search(r"(^|[\W_])h3([\W_]|$)", combined):
+        family = "minimax_h3"
+    elif "qwen" in bm_low or ("qwen" in hint_low and "wan" not in combined):
         family = "qwen_image"
-    elif "wan" in bm_low or "wan2.2" in hint_low or "wan22" in hint_low or "wan2.1" in hint_low or "wan21" in hint_low:
+    elif "wan" in bm_low or "scail" in combined or "wan2.2" in hint_low or "wan22" in hint_low or "wan2.1" in hint_low or "wan21" in hint_low:
         if "2.2" in combined or "a14b" in combined or "wan22" in combined:
             if "5b" in combined:
                 family = "wan22_5b"
@@ -59,7 +61,7 @@ def classify_compatibility(
                 family = "wan22_t2v"
             else:
                 family = "wan22_i2v"
-        elif "2.1" in combined or "wan21" in combined or "14b" in bm_low:
+        elif "2.1" in combined or "wan21" in combined or "scail" in combined or "14b" in bm_low:
             family = "wan21"
         else:
             family = "wan_other"
@@ -72,9 +74,23 @@ def classify_compatibility(
             return "native", family, f"原生适配 Wan 2.2 14B I2V（底模：{bm or 'Wan 2.2 I2V'}）"
         if family == "qwen_image":
             return "native", family, f"原生适配 Qwen-Image 文生图（底模：{bm or 'Qwen-Image'}）"
+        if family == "minimax_h3":
+            return "native", family, f"原生适配 MiniMax-H3（底模：{bm or 'MiniMax-H3'}）"
         if family in ("wan21", "wan22_t2v", "wan_other"):
-            return "partial", family, f"同属 Wan 家族（{bm or family}），在 Wan 2.2 低噪阶段可能部分兼容"
-        return "incompatible", family, f"底模为「{bm or '未知架构'}」，与 Wan 2.2 I2V 及 Qwen-Image 均不兼容"
+            return "partial", family, f"同属 Wan 家族（{bm or family}），可在 SCAIL-2 / Wan 2.2 低噪阶段使用"
+        return "incompatible", family, f"底模为「{bm or '未知架构'}」，与当前平台内置模型均不兼容"
+
+    if target in ("minimax_h3", "h3"):
+        if family == "minimax_h3":
+            return "native", family, f"原生适配 MiniMax-H3（底模：{bm or 'MiniMax-H3'}）"
+        return "incompatible", family, f"底模为「{bm or family}」，与 MiniMax-H3 33B 架构不兼容"
+
+    if target in ("scail2",):
+        if family == "wan21":
+            return "native", family, f"原生适配 SCAIL-2 (Wan 2.1 14B 架构，底模：{bm or 'Wan 2.1 / SCAIL-2'})"
+        if family in ("wan22_i2v", "wan22_t2v", "wan_other"):
+            return "partial", family, f"同属 Wan 14B 家族（{bm or family}），在 SCAIL-2 上可尝试较低权重 (0.5–0.7)"
+        return "incompatible", family, f"底模为「{bm or family}」，与 SCAIL-2 不兼容"
 
     if target in ("wan", "wan22", "wan22_i2v", "i2v", "wan22_animate", "animate"):
         if family == "wan22_i2v":

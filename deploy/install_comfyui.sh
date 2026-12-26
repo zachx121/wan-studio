@@ -53,7 +53,7 @@ if [ -f "$CTRL_AUX_DIR/requirements.txt" ]; then
   python3 -m pip install -q "${PIP_EXTRA_ARGS[@]}" addict yacs omegaconf einops scikit-image fvcore timm || true
 fi
 
-mkdir -p "$MODELS_DIR/diffusion_models" "$MODELS_DIR/text_encoders" "$MODELS_DIR/vae" "$MODELS_DIR/loras" "$MODELS_DIR/clip_vision"
+mkdir -p "$MODELS_DIR/diffusion_models" "$MODELS_DIR/text_encoders" "$MODELS_DIR/vae" "$MODELS_DIR/loras" "$MODELS_DIR/clip_vision" "$MODELS_DIR/checkpoints"
 
 dl() {
   local url="$1"
@@ -108,7 +108,41 @@ if has_preset "edit"; then
      "$MODELS_DIR/loras/qwen-image-edit-plus-nsfw-lora.safetensors"
 fi
 
-if has_preset "animate"; then
+if has_preset "scail2"; then
+  echo "[Wan Studio] Downloading SCAIL-2 14B FP8 + DPO LoRA + SAM 3.1 + LightX2V (2026 Motion Transfer)..."
+  dl "https://huggingface.co/Comfy-Org/SCAIL-2/resolve/main/split_files/diffusion_models/wan2.1_14B_SCAIL_2_fp8_scaled.safetensors" \
+     "$MODELS_DIR/diffusion_models/wan2.1_14B_SCAIL_2_fp8_scaled.safetensors"
+  dl "https://huggingface.co/Comfy-Org/SCAIL-2/resolve/main/split_files/loras/wan2.1_SCAIL_2_DPO_lora_bf16.safetensors" \
+     "$MODELS_DIR/loras/wan2.1_SCAIL_2_DPO_lora_bf16.safetensors"
+  dl "https://huggingface.co/Comfy-Org/sam3.1/resolve/main/sam3.1_multiplex_fp16.safetensors" \
+     "$MODELS_DIR/checkpoints/sam3.1_multiplex_fp16.safetensors"
+  dl "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors" \
+     "$MODELS_DIR/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors"
+  dl "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors" \
+     "$MODELS_DIR/vae/wan_2.1_vae.safetensors"
+  dl "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/clip_vision/clip_vision_h.safetensors" \
+     "$MODELS_DIR/clip_vision/clip_vision_h.safetensors"
+  dl "https://huggingface.co/Kijai/WanVideo_comfy/resolve/main/Lightx2v/lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors" \
+     "$MODELS_DIR/loras/lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors"
+fi
+
+# Opt-in MiniMax-H3 Ref2VA 33B (~39GB; explicitly specify `minimax_h3` or `h3` so `all` stays lean on disk)
+if [[ ",$(echo "$PRESET" | tr '[:upper:]' '[:lower:]' | tr -d ' ')," == *",minimax_h3,"* || ",$(echo "$PRESET" | tr '[:upper:]' '[:lower:]' | tr -d ' ')," == *",h3,"* ]]; then
+  echo "[Wan Studio] Downloading MiniMax-H3 Ref2VA (int8_convrot) + Qwen3-VL NVFP4 + VAEs + LightX2V 8-step v1.1 Turbo..."
+  dl "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors" \
+     "$MODELS_DIR/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+  dl "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors" \
+     "$MODELS_DIR/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
+  dl "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_int8_convrot.safetensors" \
+     "$MODELS_DIR/vae/minimax_h3_video_vae_int8_convrot.safetensors"
+  dl "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors" \
+     "$MODELS_DIR/vae/minimax_h3_audio_vae_fp32.safetensors"
+  dl "https://huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/main/minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors" \
+     "$MODELS_DIR/loras/minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors"
+fi
+
+# Legacy Wan 2.2 Animate v1 (only downloaded if explicitly named, not pulled by `all` to save ~18GB disk)
+if [[ ",$(echo "$PRESET" | tr '[:upper:]' '[:lower:]' | tr -d ' ')," == *",animate,"* ]]; then
   echo "[Wan Studio] Downloading Wan 2.2 Animate 14B FP8 + CLIP Vision + LightX2V 6-step LoRA..."
   dl "https://huggingface.co/Kijai/WanVideo_comfy_fp8_scaled/resolve/main/Wan22Animate/Wan2_2-Animate-14B_fp8_e4m3fn_scaled_KJ.safetensors" \
      "$MODELS_DIR/diffusion_models/Wan2_2-Animate-14B_fp8_e4m3fn_scaled_KJ.safetensors"

@@ -186,6 +186,31 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                     break
                 self.wfile.write(buf)
 
+    def do_HEAD(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        if path in ("/api/wan/health", "/api/status", "/api/models", "/api/wan/loras", "/api/wan/jobs"):
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.end_headers()
+            return
+        if path.startswith("/api/media/") or path.startswith("/api/wan/media/"):
+            prefix = "/api/wan/media/" if path.startswith("/api/wan/media/") else "/api/media/"
+            rest = urllib.parse.unquote(path[len(prefix) :])
+            parts = rest.split("/", 1)
+            if len(parts) == 2:
+                file_path, mime = assets.resolve_media_path(parts[0], parts[1])
+                if file_path and file_path.is_file():
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", mime)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Length", str(file_path.stat().st_size))
+                    self.end_headers()
+                    return
+            return self.send_error(HTTPStatus.NOT_FOUND)
+        self.send_response(HTTPStatus.OK)
+        self.end_headers()
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
@@ -457,55 +482,130 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 res["workflow"] = wf
                 return self._send_json(res, status=200 if res.get("ok") else 502)
 
-            if path in ("/api/generate/animate", "/api/wan/generate/animate"):
+            if path in ("/api/generate/animate", "/api/wan/generate/animate", "/api/wan/generate/scail2", "/api/wan/generate/minimax-h3"):
                 ref_img = (body.get("reference_image") or "").strip()
                 drv_vid = (body.get("driving_video") or "").strip()
                 if not ref_img or not drv_vid:
                     return self._send_json({"ok": False, "error": "请先提供人物参考图 (reference_image) 与舞蹈驱动视频 (driving_video)"}, status=400)
-                target_fps = int(body.get("fps", 16))
+
+                raw_engine = (body.get("engine") or "").strip().lower()
+                if path.endswith("/scail2"):
+                    engine = "scail2"
+                elif path.endswith("/minimax-h3"):
+                    engine = "minimax_h3"
+                elif raw_engine in ("scail2", "minimax_h3", "h3", "wan22_animate"):
+                    engine = "minimax_h3" if raw_engine == "h3" else raw_engine
+                else:
+                    # Default to SCAIL-2 (2026 next-gen); fall back to wan22_animate only if legacy pack is installed and scail2 is not
+                    has_scail2 = len(downloader.downloader.missing_pack_files("scail2", include_optional=False)) == 0
+                    has_legacy = len(downloader.downloader.missing_pack_files("wan22_animate", include_optional=False)) == 0
+                    engine = "wan22_animate" if (has_legacy and not has_scail2) else "scail2"
+
                 dry_run = bool(body.get("dry_run"))
-                actual_vid, src_frames = (drv_vid, body.get("source_frame_count")) if dry_run else _prepare_animate_driving_video(drv_vid, target_fps=target_fps)
-                wf = workflows.build_wan22_animate_workflow(
-                    reference_image=ref_img,
-                    driving_video=actual_vid,
-                    positive_prompt=body.get("prompt", ""),
-                    negative_prompt=body.get("negative_prompt", ""),
-                    width=int(body.get("width", 480)),
-                    height=int(body.get("height", 832)),
-                    length=int(body.get("length", 77)),
-                    fps=target_fps,
-                    use_lightning=bool(body.get("use_lightning", True)),
-                    use_relight=bool(body.get("use_relight", False)),
-                    keep_audio=bool(body.get("keep_audio", True)),
-                    steps=body.get("steps"),
-                    cfg=body.get("cfg"),
-                    shift=float(body.get("shift", 8.0)),
-                    seed=body.get("seed"),
-                    loras=body.get("loras", []),
-                    filename_prefix=body.get("filename_prefix", "wan22_animate/Wan22_Animate"),
-                    source_frame_count=src_frames,
-                )
+                if engine == "minimax_h3":
+                    target_fps = 24
+                    actual_vid, src_frames = (drv_vid, body.get("source_frame_count")) if dry_run else _prepare_animate_driving_video(drv_vid, target_fps=target_fps)
+                    req_len = int(body.get("length", 124) or 0)
+                    if req_len <= 0:
+                        req_len = min(362, max(124, int(src_frames or 124)))
+                    wf = workflows.build_minimax_h3_ref2va_workflow(
+                        reference_image=ref_img,
+                        driving_video=actual_vid,
+                        positive_prompt=body.get("prompt", ""),
+                        width=int(body.get("width", 576)),
+                        height=int(body.get("height", 1024)),
+                        length=req_len,
+                        use_turbo=bool(body.get("use_lightning", True)),
+                        steps=body.get("steps"),
+                        shift_video=float(body.get("shift_video", 6.0)),
+                        shift_audio=float(body.get("shift_audio", 3.0)),
+                        keep_original_audio=bool(body.get("keep_audio", True)),
+                        use_context_windows=body.get("use_context_windows"),
+                        seed=body.get("seed"),
+                        loras=body.get("loras", []),
+                        filename_prefix=body.get("filename_prefix", "minimax_h3/MiniMax_H3_Dance"),
+                    )
+                    pack_id = "minimax_h3"
+                    job_kind = "minimax_h3"
+                    job_fname = "MiniMax_H3_Dance.mp4"
+                    job_engine = "MiniMax-H3"
+                elif engine == "scail2":
+                    target_fps = int(body.get("fps", 16))
+                    actual_vid, src_frames = (drv_vid, body.get("source_frame_count")) if dry_run else _prepare_animate_driving_video(drv_vid, target_fps=target_fps)
+                    qpreset = (body.get("quality_preset") or ("sweetspot" if bool(body.get("use_lightning", True)) else "hq")).strip().lower()
+                    wf = workflows.build_scail2_workflow(
+                        reference_image=ref_img,
+                        driving_video=actual_vid,
+                        positive_prompt=body.get("prompt", ""),
+                        negative_prompt=body.get("negative_prompt", ""),
+                        width=int(body.get("width", 576)),
+                        height=int(body.get("height", 1024)),
+                        length=int(body.get("length", 81)),
+                        fps=target_fps,
+                        quality_preset=qpreset,
+                        replacement_mode=bool(body.get("replacement_mode", True)),
+                        keep_audio=bool(body.get("keep_audio", True)),
+                        steps=body.get("steps"),
+                        cfg=body.get("cfg"),
+                        shift=float(body.get("shift", 5.0)),
+                        seed=body.get("seed"),
+                        loras=body.get("loras", []),
+                        filename_prefix=body.get("filename_prefix", "scail2/SCAIL2_Dance"),
+                        source_frame_count=src_frames,
+                    )
+                    pack_id = "scail2"
+                    job_kind = "scail2_animate"
+                    job_fname = "SCAIL2_Dance.mp4"
+                    job_engine = "SCAIL-2"
+                else:
+                    target_fps = int(body.get("fps", 16))
+                    actual_vid, src_frames = (drv_vid, body.get("source_frame_count")) if dry_run else _prepare_animate_driving_video(drv_vid, target_fps=target_fps)
+                    wf = workflows.build_wan22_animate_workflow(
+                        reference_image=ref_img,
+                        driving_video=actual_vid,
+                        positive_prompt=body.get("prompt", ""),
+                        negative_prompt=body.get("negative_prompt", ""),
+                        width=int(body.get("width", 480)),
+                        height=int(body.get("height", 832)),
+                        length=int(body.get("length", 77)),
+                        fps=target_fps,
+                        use_lightning=bool(body.get("use_lightning", True)),
+                        use_relight=bool(body.get("use_relight", False)),
+                        keep_audio=bool(body.get("keep_audio", True)),
+                        steps=body.get("steps"),
+                        cfg=body.get("cfg"),
+                        shift=float(body.get("shift", 8.0)),
+                        seed=body.get("seed"),
+                        loras=body.get("loras", []),
+                        filename_prefix=body.get("filename_prefix", "wan22_animate/Wan22_Animate"),
+                        source_frame_count=src_frames,
+                    )
+                    pack_id = "wan22_animate"
+                    job_kind = "wan_animate"
+                    job_fname = "Wan22_Animate.mp4"
+                    job_engine = "Wan 2.2 Animate"
+
                 if dry_run:
-                    return self._send_json({"ok": True, "workflow": wf})
-                missing = downloader.downloader.missing_pack_files("wan22_animate", include_optional=False)
+                    return self._send_json({"ok": True, "engine": engine, "workflow": wf})
+                missing = downloader.downloader.missing_pack_files(pack_id, include_optional=False)
                 if missing:
-                    tasks = downloader.downloader.start_pack_download("wan22_animate", include_optional=False)
+                    tasks = downloader.downloader.start_pack_download(pack_id, include_optional=False)
                     names = [f["filename"] for f in missing]
                     return self._send_json(
                         {
                             "ok": False,
                             "auto_downloading": True,
-                            "pack_id": "wan22_animate",
+                            "pack_id": pack_id,
                             "missing_files": names,
                             "tasks": tasks,
-                            "error": f"Wan 2.2 Animate 动作迁移底模开机时未预载，已自动在后台补拉（{len(names)} 个文件），请在右上角「执行中」查看下载进度，完成后再点生成。",
+                            "error": f"{job_engine} 底模开机时未预载，已自动在后台补拉（{len(names)} 个文件），请在右上角「执行中」查看下载进度，完成后再点生成。",
                         },
                         status=200,
                     )
                 res = comfy_client.client.queue_prompt(wf)
                 if res.get("ok") and res.get("prompt_id"):
                     res["job_id"] = res["prompt_id"]
-                    wan_jobs.tracker.register_generation(res["prompt_id"], "wan_animate", "Wan22_Animate.mp4", engine="Wan 2.2 Animate")
+                    wan_jobs.tracker.register_generation(res["prompt_id"], job_kind, job_fname, engine=job_engine)
                 res["workflow"] = wf
                 return self._send_json(res, status=200 if res.get("ok") else 502)
 
@@ -596,6 +696,19 @@ class WanStudioHandler(BaseHTTPRequestHandler):
             if path in ("/api/models/download-pack", "/api/wan/models/download-pack"):
                 tasks = downloader.downloader.start_pack_download(body.get("pack_id", ""))
                 return self._send_json({"ok": True, "tasks": tasks})
+
+            if path in ("/api/models/delete", "/api/wan/models/delete"):
+                subdir = (body.get("subdir") or "").strip()
+                fname = Path((body.get("filename") or "").strip()).name
+                if subdir not in downloader.ALLOWED_SUBDIRS or not fname:
+                    return self._send_json({"ok": False, "error": "Invalid subdir or filename"}, status=400)
+                target = (config.MODELS_DIR / subdir / fname).resolve()
+                base = (config.MODELS_DIR / subdir).resolve()
+                if not str(target).startswith(str(base) + os.sep) or not target.is_file():
+                    return self._send_json({"ok": False, "error": "Model file not found"}, status=404)
+                freed_mb = round(target.stat().st_size / (1024 * 1024), 1)
+                target.unlink()
+                return self._send_json({"ok": True, "deleted": f"{subdir}/{fname}", "freed_mb": freed_mb})
 
             return self._send_json({"ok": False, "error": f"Unknown endpoint: {path}"}, status=404)
 

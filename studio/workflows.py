@@ -2,7 +2,14 @@
 import random
 from typing import Any, Dict, List, Optional
 
-from .config import DEFAULT_QWEN_EDIT_MODELS, DEFAULT_QWEN_MODELS, DEFAULT_WAN_ANIMATE_MODELS, DEFAULT_WAN_MODELS
+from .config import (
+    DEFAULT_MINIMAX_H3_MODELS,
+    DEFAULT_QWEN_EDIT_MODELS,
+    DEFAULT_QWEN_MODELS,
+    DEFAULT_SCAIL2_MODELS,
+    DEFAULT_WAN_ANIMATE_MODELS,
+    DEFAULT_WAN_MODELS,
+)
 
 
 def _normalize_seed(seed: Optional[int]) -> int:
@@ -837,5 +844,347 @@ def build_wan22_animate_workflow(
             "format": "auto",
             "codec": "auto",
         },
+    }
+    return wf
+
+
+def build_scail2_workflow(
+    reference_image: str,
+    driving_video: str,
+    positive_prompt: str = "",
+    negative_prompt: str = "",
+    width: int = 576,
+    height: int = 1024,
+    length: int = 81,
+    fps: int = 16,
+    quality_preset: str = "sweetspot",  # "fast" (6-step L0.8) | "sweetspot" (10-step L0.8, default) | "hq" (24-step non-distill)
+    replacement_mode: bool = True,
+    keep_audio: bool = True,
+    steps: Optional[int] = None,
+    cfg: Optional[float] = None,
+    shift: float = 5.0,
+    seed: Optional[int] = None,
+    loras: Optional[List[Dict[str, Any]]] = None,
+    models: Optional[Dict[str, str]] = None,
+    filename_prefix: str = "scail2/SCAIL2_Dance",
+    source_frame_count: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Build official ComfyUI native API workflow for SCAIL-2 14B (2026 next-gen motion transfer & real-room replacement).
+    Uses ComfyUI 0.50+ native nodes (zero custom nodes required):
+      - UNETLoader (SCAIL-2 FP8), LoraLoaderModelOnly (DPO + optional LightX2V 0.8), ModelSamplingSD3
+      - CheckpointLoaderSimple (SAM 3.1) -> SAM3_VideoTrack (driving + ref) -> SCAIL2ColoredMask
+      - WanSCAILToVideo with automatic multi-chunk continuation (previous_frames + video_frame_offset + overlap=5)
+      - SamplerCustom + VAEDecode + TrimAudioDuration + CreateVideo + SaveVideo
+    """
+    m = {**DEFAULT_SCAIL2_MODELS, **(models or {})}
+    actual_seed = _normalize_seed(seed)
+    preset = (quality_preset or "sweetspot").strip().lower()
+    if preset not in ("fast", "sweetspot", "hq"):
+        preset = "sweetspot"
+
+    use_lightx2v = preset in ("fast", "sweetspot")
+    default_steps = 6 if preset == "fast" else (10 if preset == "sweetspot" else 24)
+    default_cfg = 1.0 if use_lightx2v else 4.5
+    total_steps = int(steps) if steps else default_steps
+    actual_cfg = float(cfg) if cfg is not None else default_cfg
+
+    pos_text = (positive_prompt or "").strip() or (
+        "A realistic, sharp high-definition smartphone video of the person in the reference image dancing smoothly "
+        "and naturally with exact beat synchronization, crisp anatomically accurate fingers, natural hands, "
+        "realistic fabric movement, sharp focus, authentic indoor lighting, and natural floor shadows."
+    )
+    default_neg = (
+        "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，"
+        "最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，模糊的手指，"
+        "画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，穿模，重影"
+    )
+    neg_text = negative_prompt.strip() if negative_prompt and negative_prompt.strip() else default_neg
+
+    w = max(256, int(width) // 16 * 16)
+    h = max(256, int(height) // 16 * 16)
+    max_chunk = 81
+    overlap = 5
+
+    req_len = int(length or 0)
+    if req_len <= 0:
+        target_frames = min(233, max(21, int(source_frame_count or max_chunk)))
+    else:
+        target_frames = min(233, max(21, req_len))
+        if source_frame_count and source_frame_count >= 21:
+            target_frames = min(target_frames, int(source_frame_count))
+
+    chunk_lengths = _compute_animate_chunks(target_frames, max_chunk=max_chunk, overlap=overlap)
+    # Total frames required from driving video to cover all chunks
+    covered_frames = chunk_lengths[0] + sum(c - overlap for c in chunk_lengths[1:])
+
+    active_loras: List[Dict[str, Any]] = [{"name": m["dpo_lora"], "strength": 1.0}]
+    if use_lightx2v:
+        active_loras.append({"name": m["lightning_lora"], "strength": 0.8})
+    active_loras.extend(loras or [])
+
+    wf: Dict[str, Any] = {
+        "1": {"class_type": "CLIPLoader", "inputs": {"clip_name": m["text_encoder"], "type": "wan", "device": "default"}},
+        "2": {"class_type": "VAELoader", "inputs": {"vae_name": m["vae"]}},
+        "3": {"class_type": "UNETLoader", "inputs": {"unet_name": m["unet"], "weight_dtype": "default"}},
+        "6": {"class_type": "CLIPVisionLoader", "inputs": {"clip_name": m["clip_vision"]}},
+        "7": {"class_type": "CLIPTextEncode", "inputs": {"text": pos_text, "clip": ["1", 0]}},
+        "8": {"class_type": "CLIPTextEncode", "inputs": {"text": neg_text, "clip": ["1", 0]}},
+        "10": {"class_type": "LoadImage", "inputs": {"image": reference_image}},
+        "11": {"class_type": "CLIPVisionEncode", "inputs": {"clip_vision": ["6", 0], "image": ["10", 0], "crop": "none"}},
+        "12": {"class_type": "LoadVideo", "inputs": {"file": driving_video}},
+        "13": {"class_type": "GetVideoComponents", "inputs": {"video": ["12", 0]}},
+        "14": {"class_type": "ImageFromBatch", "inputs": {"image": ["13", 0], "batch_index": 0, "length": covered_frames}},
+        "15": {"class_type": "ImageScale", "inputs": {"upscale_method": "area", "width": w, "height": h, "crop": "center", "image": ["14", 0]}},
+        "20": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": m["sam3_ckpt"]}},
+        "21": {"class_type": "CLIPTextEncode", "inputs": {"text": "human", "clip": ["20", 1]}},
+        "22": {
+            "class_type": "SAM3_VideoTrack",
+            "inputs": {"images": ["15", 0], "model": ["20", 0], "conditioning": ["21", 0], "detection_threshold": 0.5, "max_objects": 1, "detect_interval": 1},
+        },
+        "23": {
+            "class_type": "SAM3_VideoTrack",
+            "inputs": {"images": ["10", 0], "model": ["20", 0], "conditioning": ["21", 0], "detection_threshold": 0.5, "max_objects": 1, "detect_interval": 1},
+        },
+        "24": {
+            "class_type": "SCAIL2ColoredMask",
+            "inputs": {
+                "driving_track_data": ["22", 0],
+                "ref_track_data": ["23", 0],
+                "object_indices": "",
+                "sort_by": "area",
+                "replacement_mode": bool(replacement_mode),
+            },
+        },
+    }
+
+    model_ref, nid = _attach_lora_chain(wf, 100, ["3", 0], active_loras)
+    wf["5"] = {"class_type": "ModelSamplingSD3", "inputs": {"shift": float(shift), "model": model_ref}}
+    wf["31"] = {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler"}}
+    wf["32"] = {"class_type": "BasicScheduler", "inputs": {"model": ["5", 0], "scheduler": "simple", "steps": total_steps, "denoise": 1.0}}
+
+    nid = max(nid, 200)
+    acc_images_ref: Optional[List[Any]] = None
+    last_decoded_ref: Optional[List[Any]] = None
+    frame_offset = 0
+
+    for idx, chunk_len in enumerate(chunk_lengths):
+        scail_id = str(nid); nid += 1
+        samp_id = str(nid); nid += 1
+        dec_id = str(nid); nid += 1
+
+        scail_inputs: Dict[str, Any] = {
+            "positive": ["7", 0],
+            "negative": ["8", 0],
+            "vae": ["2", 0],
+            "width": w,
+            "height": h,
+            "length": chunk_len,
+            "batch_size": 1,
+            "pose_strength": 1.0,
+            "pose_start": 0.0,
+            "pose_end": 1.0,
+            "video_frame_offset": frame_offset,
+            "previous_frame_count": overlap,
+            "pose_video": ["15", 0],
+            "pose_video_mask": ["24", 0],
+            "replacement_mode": bool(replacement_mode),
+            "reference_image": ["10", 0],
+            "reference_image_mask": ["24", 1],
+            "clip_vision_output": ["11", 0],
+        }
+        if last_decoded_ref is not None:
+            scail_inputs["previous_frames"] = last_decoded_ref
+
+        wf[scail_id] = {"class_type": "WanSCAILToVideo", "inputs": scail_inputs}
+        wf[samp_id] = {
+            "class_type": "SamplerCustom",
+            "inputs": {
+                "model": ["5", 0],
+                "add_noise": True,
+                "noise_seed": actual_seed + idx,
+                "cfg": actual_cfg,
+                "positive": [scail_id, 0],
+                "negative": [scail_id, 1],
+                "sampler": ["31", 0],
+                "sigmas": ["32", 0],
+                "latent_image": [scail_id, 2],
+            },
+        }
+        wf[dec_id] = {"class_type": "VAEDecode", "inputs": {"samples": [samp_id, 1], "vae": ["2", 0]}}
+        last_decoded_ref = [dec_id, 0]
+
+        if acc_images_ref is None:
+            acc_images_ref = [dec_id, 0]
+            frame_offset = chunk_len - overlap
+        else:
+            slice_id = str(nid); nid += 1
+            concat_id = str(nid); nid += 1
+            wf[slice_id] = {
+                "class_type": "ImageFromBatch",
+                "inputs": {"image": [dec_id, 0], "batch_index": overlap, "length": chunk_len - overlap},
+            }
+            wf[concat_id] = {
+                "class_type": "ImageBatch",
+                "inputs": {"image1": acc_images_ref, "image2": [slice_id, 0]},
+            }
+            acc_images_ref = [concat_id, 0]
+            frame_offset += chunk_len - overlap
+
+    final_frames = covered_frames
+    if target_frames < covered_frames:
+        cap_id = str(nid); nid += 1
+        wf[cap_id] = {
+            "class_type": "ImageFromBatch",
+            "inputs": {"image": acc_images_ref, "batch_index": 0, "length": target_frames},
+        }
+        acc_images_ref = [cap_id, 0]
+        final_frames = target_frames
+
+    create_inputs: Dict[str, Any] = {"images": acc_images_ref, "fps": float(fps)}
+    if keep_audio:
+        atrim_id = str(nid); nid += 1
+        wf[atrim_id] = {
+            "class_type": "TrimAudioDuration",
+            "inputs": {"audio": ["13", 1], "start_index": 0.0, "duration": round(final_frames / float(fps), 3)},
+        }
+        create_inputs["audio"] = [atrim_id, 0]
+
+    wf["36"] = {"class_type": "CreateVideo", "inputs": create_inputs}
+    wf["37"] = {
+        "class_type": "SaveVideo",
+        "inputs": {"video": ["36", 0], "filename_prefix": filename_prefix, "format": "auto", "codec": "auto"},
+    }
+    return wf
+
+
+def build_minimax_h3_ref2va_workflow(
+    reference_image: str,
+    driving_video: str,
+    positive_prompt: str = "",
+    width: int = 576,
+    height: int = 1024,
+    length: int = 124,
+    use_turbo: bool = True,
+    steps: Optional[int] = None,
+    shift_video: float = 6.0,
+    shift_audio: float = 3.0,
+    keep_original_audio: bool = True,
+    use_context_windows: Optional[bool] = None,
+    seed: Optional[int] = None,
+    loras: Optional[List[Dict[str, Any]]] = None,
+    models: Optional[Dict[str, str]] = None,
+    filename_prefix: str = "minimax_h3/MiniMax_H3_Ref2VA",
+) -> Dict[str, Any]:
+    """
+    Build official ComfyUI native API workflow for MiniMax-H3 Ref2VA (Reference-to-Video-Audio, 24fps).
+    Supports LightX2V 8-step v1.1 768p Turbo LoRA, optional MiniMaxH3ContextWindows for long clips (>6.5s),
+    and seamless character-to-video choreography imitation via <Picture 1> + <Video 1>.
+    """
+    m = {**DEFAULT_MINIMAX_H3_MODELS, **(models or {})}
+    actual_seed = _normalize_seed(seed)
+    total_steps = int(steps) if steps else (8 if use_turbo else 20)
+
+    # MiniMax-H3 dimensions must be multiples of 32; length snaps to 17k + 5 at 24fps (124 ~= 5.17s, 226 ~= 9.42s)
+    w = max(256, int(width) // 32 * 32)
+    h = max(256, int(height) // 32 * 32)
+    raw_len = max(22, min(362, int(length or 124)))
+    snapped_len = 5 + ((raw_len - 5 + 16) // 17) * 17
+    dur_sec = round(snapped_len / 24.0, 3)
+
+    extra_desc = (positive_prompt or "").strip()
+    prompt_text = (
+        "subject_definitions:\n"
+        "<Subject 1> is the person in <Picture 1>, preserving their exact face, makeup, hairstyle, outfit, accessories, and body proportions.\n\n"
+        "integrated_multimodal_description:\n"
+        "[Shot 1] A realistic, sharp handheld smartphone full-body video matching the exact room environment, camera framing, lighting, timing, "
+        "and full-body dance choreography of <Video 1>. Replace the person in <Video 1> completely with <Subject 1> from <Picture 1>. "
+        "<Subject 1> faithfully mirrors every head movement, expression, shoulder sway, hip motion, footstep, and hand gesture from <Video 1> "
+        "with crisp fingers, natural physics, realistic fabric movement, and natural indoor shadows."
+        + (f" {extra_desc}" if extra_desc else "")
+        + "\n\noverall_soundscape:\nSynchronize cleanly to the upbeat rhythmic music from <Video 1>.\n\nnon_diegetic_music:\nOriginal music track from <Video 1>."
+    )
+
+    active_loras: List[Dict[str, Any]] = []
+    if use_turbo:
+        active_loras.append({"name": m["turbo_lora"], "strength": 1.0})
+    active_loras.extend(loras or [])
+
+    wf: Dict[str, Any] = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": m["unet"], "weight_dtype": "default"}},
+        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": m["text_encoder"], "type": "minimax", "device": "default"}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": m["video_vae"]}},
+        "4": {"class_type": "VAELoader", "inputs": {"vae_name": m["audio_vae"]}},
+        "10": {"class_type": "LoadImage", "inputs": {"image": reference_image}},
+        "11": {"class_type": "LoadVideo", "inputs": {"file": driving_video}},
+        "12": {"class_type": "GetVideoComponents", "inputs": {"video": ["11", 0]}},
+        "13": {"class_type": "ImageFromBatch", "inputs": {"image": ["12", 0], "batch_index": 0, "length": snapped_len}},
+        "14": {"class_type": "ImageScale", "inputs": {"image": ["13", 0], "upscale_method": "area", "width": w, "height": h, "crop": "center"}},
+        "15": {"class_type": "TrimAudioDuration", "inputs": {"audio": ["12", 1], "start_index": 0.0, "duration": dur_sec}},
+    }
+
+    model_ref, _ = _attach_lora_chain(wf, 100, ["1", 0], active_loras)
+    wf["6"] = {
+        "class_type": "MiniMaxH3SigmaShift",
+        "inputs": {"model": model_ref, "shift_video": float(shift_video), "shift_audio": float(shift_audio)},
+    }
+    sampling_model_ref: List[Any] = ["6", 0]
+    enable_cw = use_context_windows if use_context_windows is not None else (snapped_len > 158)
+    if enable_cw:
+        wf["7"] = {
+            "class_type": "MiniMaxH3ContextWindows",
+            "inputs": {
+                "model": ["6", 0],
+                "context_length": 124,
+                "context_overlap": 39,
+                "fuse_method": "pyramid",
+                "freenoise": True,
+                "split_conds_to_windows": False,
+                "sequential_steps": 0,
+                "carry_frames": 5,
+            },
+        }
+        sampling_model_ref = ["7", 0]
+
+    wf["20"] = {
+        "class_type": "MiniMaxH3ReferenceToVideo",
+        "inputs": {
+            "clip": ["2", 0],
+            "vae": ["3", 0],
+            "audio_vae": ["4", 0],
+            "prompt": prompt_text,
+            "width": w,
+            "height": h,
+            "length": snapped_len,
+            "ref_image_size": "match",
+            "ref_images.ref_image_0": ["10", 0],
+            "ref_videos.ref_video_0": ["14", 0],
+            "ref_video_audios.ref_video_audio_0": ["15", 0],
+        },
+    }
+    wf["21"] = {"class_type": "RandomNoise", "inputs": {"noise_seed": actual_seed}}
+    wf["22"] = {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler"}}
+    wf["23"] = {"class_type": "BasicScheduler", "inputs": {"model": sampling_model_ref, "scheduler": "simple", "steps": total_steps, "denoise": 1.0}}
+    wf["24"] = {"class_type": "BasicGuider", "inputs": {"model": sampling_model_ref, "conditioning": ["20", 0]}}
+    wf["25"] = {
+        "class_type": "SamplerCustomAdvanced",
+        "inputs": {
+            "noise": ["21", 0],
+            "guider": ["24", 0],
+            "sampler": ["22", 0],
+            "sigmas": ["23", 0],
+            "latent_image": ["20", 1],
+        },
+    }
+    wf["30"] = {"class_type": "VAEDecode", "inputs": {"samples": ["25", 0], "vae": ["3", 0]}}
+    if keep_original_audio:
+        audio_ref = ["15", 0]
+    else:
+        wf["31"] = {"class_type": "VAEDecodeAudio", "inputs": {"samples": ["25", 0], "vae": ["4", 0]}}
+        audio_ref = ["31", 0]
+    wf["32"] = {"class_type": "CreateVideo", "inputs": {"images": ["30", 0], "audio": audio_ref, "fps": 24.0}}
+    wf["33"] = {
+        "class_type": "SaveVideo",
+        "inputs": {"video": ["32", 0], "filename_prefix": filename_prefix, "format": "auto", "codec": "auto"},
     }
     return wf
