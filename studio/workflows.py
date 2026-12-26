@@ -414,6 +414,7 @@ def build_qwen_edit_workflow(
     filename_prefix: str = "qwen_edit/Qwen_Edit",
     preserve_makeup: bool = False,
     makeup_ref_slot: Optional[int] = None,
+    makeup_prompt: str = "",
 ) -> Dict[str, Any]:
     """
     Build native ComfyUI API workflow for Qwen-Image-Edit-2509 (multi-image character/outfit fusion & 3-view).
@@ -520,7 +521,7 @@ def build_qwen_edit_workflow(
             }
             pass2_model_ref = ["200", 0]
 
-        makeup_prompt = (
+        base_makeup_prompt = (
             "Apply ONLY the exact eye makeup, eyeshadow depth, crisp eyeliner, curled eyelashes, iris color and eye details, "
             "eyebrow shape, any beauty marks or moles, subtle 3D nose-bridge and cheekbone contouring, and natural lip color "
             "from picture 2 onto the person's face in picture 1. "
@@ -528,6 +529,12 @@ def build_qwen_edit_workflow(
             "realistic studio shadow depth on the nose, cheeks and jawline, and natural skin texture. "
             "Keep the EXACT same full-body framing, camera distance, pose, hairstyle, head size, head-to-body proportion, "
             "clothing, accessories, lighting, and background from picture 1 with zero zooming, cropping, or layout changes."
+        )
+        extra_makeup = (makeup_prompt or "").strip()
+        final_makeup_prompt = (
+            f"{base_makeup_prompt} Additional makeup emphasis: {extra_makeup}"
+            if extra_makeup
+            else base_makeup_prompt
         )
         makeup_neg = (
             (negative_prompt.strip() + ", " if negative_prompt and negative_prompt.strip() else "")
@@ -540,7 +547,7 @@ def build_qwen_edit_workflow(
             "inputs": {
                 "clip": ["1", 0],
                 "vae": ["2", 0],
-                "prompt": makeup_prompt,
+                "prompt": final_makeup_prompt,
                 "image1": ["16", 0],
                 "image2": ref_node,
             },

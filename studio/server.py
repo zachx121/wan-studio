@@ -383,6 +383,7 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                     filename_prefix=body.get("filename_prefix", "qwen_edit/Qwen_Edit"),
                     preserve_makeup=bool(body.get("preserve_makeup", False)),
                     makeup_ref_slot=int(body["makeup_ref_slot"]) if body.get("makeup_ref_slot") in (1, 2, 3, "1", "2", "3") else None,
+                    makeup_prompt=body.get("makeup_prompt", ""),
                 )
                 if body.get("dry_run"):
                     return self._send_json({"ok": True, "workflow": wf})
