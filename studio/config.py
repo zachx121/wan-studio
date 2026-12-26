@@ -6,11 +6,11 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 WEB_DIR = BASE_DIR / "web"
 WORKFLOWS_DIR = BASE_DIR / "workflows"
 
-# Runtime directories (auto-adapt to RunPod /workspace, Colab /content, or local)
+# Runtime directories (auto-adapt to RunPod /workspace, Colab /content, Roop shared outputs, or local)
 COMFYUI_DIR = Path(os.environ.get("COMFYUI_DIR", str(BASE_DIR / "comfyui_data"))).resolve()
 MODELS_DIR = Path(os.environ.get("COMFYUI_MODELS_DIR", str(COMFYUI_DIR / "models"))).resolve()
-OUTPUTS_DIR = Path(os.environ.get("STUDIO_OUTPUTS_DIR", str(COMFYUI_DIR / "output"))).resolve()
-INPUTS_DIR = Path(os.environ.get("STUDIO_INPUTS_DIR", str(COMFYUI_DIR / "input"))).resolve()
+OUTPUTS_DIR = Path(os.environ.get("WAN_OUTPUT_DIR") or os.environ.get("STUDIO_OUTPUTS_DIR", str(COMFYUI_DIR / "output"))).resolve()
+INPUTS_DIR = Path(os.environ.get("WAN_INPUT_DIR") or os.environ.get("STUDIO_INPUTS_DIR", str(COMFYUI_DIR / "input"))).resolve()
 
 STUDIO_HOST = os.environ.get("STUDIO_HOST", "0.0.0.0")
 STUDIO_PORT = int(os.environ.get("STUDIO_PORT", "7860"))

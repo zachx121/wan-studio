@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict
 
-from . import assets, comfy_client, config, downloader, telemetry, workflows
+from . import assets, comfy_client, config, downloader, lora_inspector, telemetry, wan_jobs, workflows
 
 
 class WanStudioHandler(BaseHTTPRequestHandler):
@@ -16,7 +16,7 @@ class WanStudioHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: Any) -> None:
         # Quiet noisy polling logs
-        if args and any(p in str(args[0]) for p in ("/api/telemetry", "/api/job/", "/api/status")):
+        if args and any(p in str(args[0]) for p in ("/api/telemetry", "/api/job/", "/api/status", "/api/wan/health", "/api/wan/jobs")):
             return
         super().log_message(format, *args)
 
@@ -94,6 +94,33 @@ class WanStudioHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
 
         try:
+            if path == "/api/wan/health":
+                health = comfy_client.client.health()
+                packs_ready = {}
+                for pid, pack in config.MODEL_PACKS.items():
+                    ok_cnt = sum(
+                        1 for f in pack["files"]
+                        if ((config.MODELS_DIR / f["subdir"]).resolve() / f["filename"]).is_file()
+                    )
+                    packs_ready[pid] = ok_cnt == len(pack["files"])
+                return self._send_json(
+                    {
+                        "ok": True,
+                        "online": bool(health.get("online")),
+                        "comfy_public_url": config.COMFYUI_PUBLIC_URL,
+                        "models_ready": packs_ready,
+                        "gpu_name": health.get("device_name") or telemetry.monitor.gpu_name,
+                        "running": health.get("running", 0),
+                        "pending": health.get("pending", 0),
+                    }
+                )
+
+            if path == "/api/wan/loras":
+                return self._send_json({"ok": True, "items": lora_inspector.list_enriched_loras()})
+
+            if path == "/api/wan/jobs":
+                return self._send_json({"ok": True, "jobs": wan_jobs.tracker.list_jobs()})
+
             if path == "/api/status":
                 health = comfy_client.client.health()
                 return self._send_json(
@@ -141,8 +168,9 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 folder = qs.get("folder", [""])[0]
                 return self._send_json(assets.list_assets(category, folder))
 
-            if path.startswith("/api/media/"):
-                rest = urllib.parse.unquote(path[len("/api/media/") :])
+            if path.startswith("/api/media/") or path.startswith("/api/wan/media/"):
+                prefix = "/api/wan/media/" if path.startswith("/api/wan/media/") else "/api/media/"
+                rest = urllib.parse.unquote(path[len(prefix) :])
                 parts = rest.split("/", 1)
                 if len(parts) != 2:
                     return self.send_error(HTTPStatus.NOT_FOUND)
@@ -182,22 +210,26 @@ class WanStudioHandler(BaseHTTPRequestHandler):
         path = parsed.path
 
         try:
-            if path == "/api/upload":
+            if path in ("/api/upload", "/api/wan/upload"):
                 filename = urllib.parse.unquote(self.headers.get("X-Filename", "upload.png"))
                 length = int(self.headers.get("Content-Length", "0") or 0)
                 if length <= 0 or length > 200 * 1024 * 1024:
                     return self._send_json({"ok": False, "error": "Invalid file size"}, status=400)
                 data = self.rfile.read(length)
                 res = comfy_client.client.upload_image(data, filename)
+                if path.startswith("/api/wan/") and res.get("url", "").startswith("/api/media/"):
+                    res["url"] = "/api/wan" + res["url"][4:]
                 return self._send_json({"ok": True, **res})
 
             body = self._read_json()
 
-            if path == "/api/use-asset":
+            if path in ("/api/use-asset", "/api/wan/use-asset"):
                 res = comfy_client.client.copy_asset_to_comfy_input(body["category"], body["rel_path"])
+                if path.startswith("/api/wan/") and res.get("url", "").startswith("/api/media/"):
+                    res["url"] = "/api/wan" + res["url"][4:]
                 return self._send_json({"ok": True, **res})
 
-            if path == "/api/generate/t2i":
+            if path in ("/api/generate/t2i", "/api/wan/generate/t2i"):
                 wf = workflows.build_qwen_t2i_workflow(
                     positive_prompt=body.get("prompt", ""),
                     negative_prompt=body.get("negative_prompt", ""),
@@ -215,10 +247,13 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 if body.get("dry_run"):
                     return self._send_json({"ok": True, "workflow": wf})
                 res = comfy_client.client.queue_prompt(wf)
+                if res.get("ok") and res.get("prompt_id"):
+                    res["job_id"] = res["prompt_id"]
+                    wan_jobs.tracker.register_generation(res["prompt_id"], "qwen_t2i", "Qwen_T2I.png", engine="Qwen-Image")
                 res["workflow"] = wf
                 return self._send_json(res, status=200 if res.get("ok") else 502)
 
-            if path == "/api/generate/i2v":
+            if path in ("/api/generate/i2v", "/api/wan/generate/i2v"):
                 start_image = body.get("start_image", "").strip()
                 if not start_image:
                     return self._send_json({"ok": False, "error": "请先上传或选择首帧参考图"}, status=400)
@@ -243,8 +278,62 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 if body.get("dry_run"):
                     return self._send_json({"ok": True, "workflow": wf})
                 res = comfy_client.client.queue_prompt(wf)
+                if res.get("ok") and res.get("prompt_id"):
+                    res["job_id"] = res["prompt_id"]
+                    kind = "wan_flf2v" if end_image else "wan_i2v"
+                    fname = "Wan22_FLF2V.mp4" if end_image else "Wan22_I2V.mp4"
+                    wan_jobs.tracker.register_generation(res["prompt_id"], kind, fname, engine="Wan 2.2")
                 res["workflow"] = wf
                 return self._send_json(res, status=200 if res.get("ok") else 502)
+
+            if path == "/api/wan/lora/inspect":
+                info = lora_inspector.inspect_lora_url(
+                    url=body.get("url", ""),
+                    target_model=body.get("target_model", "wan22_i2v"),
+                    civitai_token=body.get("civitai_token", ""),
+                )
+                return self._send_json(info)
+
+            if path == "/api/wan/lora/download":
+                files = body.get("files") or []
+                meta = body.get("meta") or {}
+                token = body.get("civitai_token", "")
+                if not files:
+                    return self._send_json({"ok": False, "error": "files 不能为空"}, status=400)
+                started = []
+                meta_entries = {}
+                high_name = next((f.get("name", "") for f in files if f.get("role") == "high"), "")
+                low_name = next((f.get("name", "") for f in files if f.get("role") == "low"), "")
+                for f in files:
+                    furl = (f.get("url") or "").strip()
+                    fname = (f.get("name") or "").strip()
+                    if not furl:
+                        continue
+                    t = downloader.downloader.start_download(
+                        url=furl, subdir="loras", filename=fname, civitai_token=token
+                    )
+                    started.append(t)
+                    role = f.get("role") or "single"
+                    pair = low_name if role == "high" else (high_name if role == "low" else "")
+                    meta_entries[t["filename"]] = {
+                        "base_model": meta.get("base_model", ""),
+                        "role": role,
+                        "pair_name": pair,
+                        "trigger_words": meta.get("trigger_words") or [],
+                        "source_url": meta.get("source_url") or furl,
+                    }
+                if meta_entries:
+                    lora_inspector.save_lora_meta_entries(meta_entries)
+                return self._send_json(
+                    {"ok": True, "task_id": f"dl-{started[0]['id']}" if started else "", "tasks": started}
+                )
+
+            if path == "/api/wan/jobs/cancel":
+                jid = body.get("job_id", "")
+                res = comfy_client.client.interrupt()
+                if jid:
+                    wan_jobs.tracker.mark_cancelled(jid)
+                return self._send_json({"ok": True, "comfy": res})
 
             if path == "/api/generate/custom":
                 wf = body.get("workflow")
