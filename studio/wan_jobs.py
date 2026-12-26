@@ -60,14 +60,22 @@ class WanJobTracker:
             job["progress"] = "已完成"
             job["finished_at"] = job["finished_at"] or now
             outs = st.get("outputs") or []
-            job["outputs"] = outs
-            if outs:
-                raw_url = outs[0].get("url", "")
-                if raw_url.startswith("/api/media/"):
-                    raw_url = "/api/wan" + raw_url[4:]
+            rewritten_outs = []
+            for item in outs:
+                entry = dict(item)
+                u = entry.get("url", "")
+                if u.startswith("/api/media/"):
+                    u = "/api/wan" + u[4:]
+                elif u.startswith("/api/comfy-view"):
+                    u = "/api/wan" + u[4:]
+                entry["url"] = u
+                rewritten_outs.append(entry)
+            job["outputs"] = rewritten_outs
+            if rewritten_outs:
+                raw_url = rewritten_outs[0].get("url", "")
                 job["output_url"] = raw_url
                 job["download_url"] = raw_url
-                job["filename"] = outs[0].get("filename") or job["filename"]
+                job["filename"] = rewritten_outs[0].get("filename") or job["filename"]
         elif state == "error":
             job["status"] = "failed"
             job["finished_at"] = job["finished_at"] or now

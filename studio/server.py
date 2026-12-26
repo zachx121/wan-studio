@@ -179,7 +179,7 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                     return self.send_error(HTTPStatus.NOT_FOUND)
                 return self._serve_file_with_range(file_path, mime)
 
-            if path == "/api/comfy-view":
+            if path in ("/api/comfy-view", "/api/wan/comfy-view"):
                 data, mime = comfy_client.client.proxy_view(parsed.query)
                 return self._send_bytes(data, mime)
 

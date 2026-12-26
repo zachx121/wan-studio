@@ -294,7 +294,18 @@ def build_qwen_t2i_workflow(
 
     active_loras: List[Dict[str, Any]] = []
     if use_lightning:
-        active_loras.append({"name": m["lightning_lora"], "strength": 1.0})
+        lora_name = m["lightning_lora"]
+        # Auto-fallback between bf16 and fp32 variants if only one exists in local/Drive loras/
+        try:
+            from .config import MODELS_DIR
+            loras_dir = (MODELS_DIR / "loras").resolve()
+            if loras_dir.is_dir() and not (loras_dir / lora_name).is_file():
+                alt = lora_name.replace("-bf16.", "-fp32.") if "-bf16." in lora_name else lora_name.replace("-fp32.", "-bf16.")
+                if (loras_dir / alt).is_file():
+                    lora_name = alt
+        except Exception:
+            pass
+        active_loras.append({"name": lora_name, "strength": 1.0})
     active_loras.extend(loras or [])
 
     wf: Dict[str, Any] = {
@@ -416,7 +427,18 @@ def build_qwen_edit_workflow(
 
     active_loras: List[Dict[str, Any]] = []
     if use_lightning:
-        active_loras.append({"name": m["lightning_lora"], "strength": 1.0})
+        lora_name = m["lightning_lora"]
+        # Auto-fallback between bf16 and fp32 variants if only one exists in local/Drive loras/
+        try:
+            from .config import MODELS_DIR
+            loras_dir = (MODELS_DIR / "loras").resolve()
+            if loras_dir.is_dir() and not (loras_dir / lora_name).is_file():
+                alt = lora_name.replace("-bf16.", "-fp32.") if "-bf16." in lora_name else lora_name.replace("-fp32.", "-bf16.")
+                if (loras_dir / alt).is_file():
+                    lora_name = alt
+        except Exception:
+            pass
+        active_loras.append({"name": lora_name, "strength": 1.0})
     active_loras.extend(loras or [])
 
     wf: Dict[str, Any] = {
