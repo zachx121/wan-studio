@@ -75,17 +75,29 @@ def _prepare_animate_driving_video(video_name: str, target_fps: int = 16) -> Tup
     out_name = f"{src.stem}_{target_fps}fps_{tag}.mp4"
     out_path = config.INPUTS_DIR / out_name
     if not out_path.is_file() or out_path.stat().st_size < 1024:
+        # Always transcode on fast local /tmp NVMe SSD (never run ffmpeg -movflags +faststart directly on Drive FUSE!)
+        tmp_out = Path("/tmp") / f"wan_resample_{tag}_{out_name}"
         cmd = [
             ffmpeg_bin, "-y", "-i", str(src),
             "-vf", f"fps={int(target_fps)}",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k",
             "-movflags", "+faststart",
-            str(out_path),
+            str(tmp_out),
         ]
         try:
             subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+            shutil.copyfile(tmp_out, out_path)
+            try:
+                tmp_out.unlink()
+            except Exception:
+                pass
         except Exception:
+            try:
+                if tmp_out.exists():
+                    tmp_out.unlink()
+            except Exception:
+                pass
             return video_name, src_frames
 
     # Ensure ComfyUI input dir has the resampled video if COMFYUI_DIR/input differs from INPUTS_DIR
@@ -141,8 +153,23 @@ class WanStudioHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
 
-    def _serve_file_with_range(self, file_path: Path, content_type: str):
-        size = file_path.stat().st_size
+    def _serve_file_with_range(self, file_path: Path, content_type: str, download: bool = False):
+        st = file_path.stat()
+        size = st.st_size
+        etag = f'"{size}-{int(st.st_mtime)}"'
+        if not download and self.headers.get("If-None-Match") == etag:
+            self.send_response(HTTPStatus.NOT_MODIFIED)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "private, max-age=3600")
+            self.end_headers()
+            return
+
+        disp_header = None
+        if download:
+            safe_fn = urllib.parse.quote(file_path.name)
+            disp_header = f"attachment; filename*=UTF-8''{safe_fn}"
+
+        chunk_sz = 262144  # 256 KB streaming chunks (4x larger than 64KB for FUSE + tunnel throughput)
         range_header = self.headers.get("Range")
         if range_header and range_header.startswith("bytes="):
             try:
@@ -160,12 +187,16 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
                 self.send_header("Content-Length", str(chunk_len))
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "private, max-age=3600")
+                if disp_header:
+                    self.send_header("Content-Disposition", disp_header)
                 self.end_headers()
                 with open(file_path, "rb") as fp:
                     fp.seek(start)
                     remaining = chunk_len
                     while remaining > 0:
-                        buf = fp.read(min(65536, remaining))
+                        buf = fp.read(min(chunk_sz, remaining))
                         if not buf:
                             break
                         self.wfile.write(buf)
@@ -178,10 +209,14 @@ class WanStudioHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(size))
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", "private, max-age=3600")
+        if disp_header:
+            self.send_header("Content-Disposition", disp_header)
         self.end_headers()
         with open(file_path, "rb") as fp:
             while True:
-                buf = fp.read(65536)
+                buf = fp.read(chunk_sz)
                 if not buf:
                     break
                 self.wfile.write(buf)
@@ -296,7 +331,8 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 file_path, mime = assets.resolve_media_path(parts[0], parts[1])
                 if not file_path:
                     return self.send_error(HTTPStatus.NOT_FOUND)
-                return self._serve_file_with_range(file_path, mime)
+                want_dl = qs.get("download", ["0"])[0] in ("1", "true", "yes")
+                return self._serve_file_with_range(file_path, mime, download=want_dl)
 
             if path in ("/api/comfy-view", "/api/wan/comfy-view"):
                 # Fast path: stream directly from local OUTPUTS_DIR / INPUTS_DIR with Range support
@@ -304,13 +340,14 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 fname = qs.get("filename", [""])[0]
                 sub = qs.get("subfolder", [""])[0]
                 ftype = qs.get("type", ["output"])[0]
+                want_dl = qs.get("download", ["0"])[0] in ("1", "true", "yes")
                 if fname and ftype in ("output", "input"):
                     base_dir = config.OUTPUTS_DIR if ftype == "output" else config.INPUTS_DIR
                     cand = (base_dir / sub / fname).resolve() if sub else (base_dir / fname).resolve()
                     try:
                         if str(cand).startswith(str(base_dir.resolve())) and cand.is_file():
                             mime, _ = mimetypes.guess_type(str(cand))
-                            return self._serve_file_with_range(cand, mime or "application/octet-stream")
+                            return self._serve_file_with_range(cand, mime or "application/octet-stream", download=want_dl)
                     except Exception:
                         pass
                 data, mime = comfy_client.client.proxy_view(parsed.query)

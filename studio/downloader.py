@@ -173,6 +173,22 @@ class DownloadManager:
                             self.tasks[task_id]["speed_mbps"] = round(speed, 2)
 
             os.replace(part_path, final_path)
+            # Async mirror newly downloaded custom LoRAs to Google Drive backup dir (if configured on Colab NVMe mode)
+            drive_loras_dir = os.environ.get("WAN_DRIVE_LORAS_DIR", "").strip()
+            if drive_loras_dir and dest_dir.name == "loras":
+                def _mirror_to_drive(src_file: Path, dst_root: str):
+                    try:
+                        d_root = Path(dst_root)
+                        d_root.mkdir(parents=True, exist_ok=True)
+                        dst_file = d_root / src_file.name
+                        if not dst_file.is_file() or dst_file.stat().st_size != src_file.stat().st_size:
+                            tmp_dst = d_root / f".{src_file.name}.tmp"
+                            import shutil as _shutil
+                            _shutil.copyfile(src_file, tmp_dst)
+                            os.replace(tmp_dst, dst_file)
+                    except Exception:
+                        pass
+                threading.Thread(target=_mirror_to_drive, args=(final_path, drive_loras_dir), daemon=True).start()
             with self._lock:
                 self.tasks[task_id]["status"] = "completed"
                 self.tasks[task_id]["progress"] = 100.0

@@ -147,37 +147,65 @@ def _parallel_copy_drive_models_to_nvme():
     print(f"[Wan Studio] Local NVMe model staging done in {time.time() - t0:.1f}s!", flush=True)
 
 
+def _stage_drive_loras_to_nvme():
+    """Parallel-copy user-persisted Drive LoRAs (Civitai/HF) into local NVMe so ComfyUI never reads multi-GB LoRAs over 35 MB/s FUSE."""
+    src_dir = DRIVE_CACHE / "models" / "loras"
+    dst_dir = COMFYUI_DIR / "models" / "loras"
+    if dst_dir.is_symlink():
+        dst_dir.unlink()
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    if not src_dir.is_dir():
+        return
+    tasks = []
+    for f in sorted(src_dir.iterdir()):
+        if not f.is_file() or f.name.startswith("."):
+            continue
+        dst = dst_dir / f.name
+        if dst.is_file() and dst.stat().st_size == f.stat().st_size:
+            continue
+        tasks.append((f, dst))
+    if not tasks:
+        return
+    total_mb = sum(f.stat().st_size for f, _ in tasks) / (1024 ** 2)
+    print(f"[Wan Studio] Staging {len(tasks)} persisted LoRAs ({total_mb:.0f} MiB) from Drive -> local NVMe SSD...", flush=True)
+    def _copy_lora(item):
+        src, dst = item
+        tmp = dst.with_suffix(dst.suffix + ".tmp")
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dst)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(_copy_lora, tasks))
+
+
 def setup_storage():
     if not drive_mounted():
         print("[Wan Studio] Google Drive not mounted; using ephemeral /content storage.", flush=True)
         return
 
-    # Always persist outputs, inputs, and user LoRAs in Google Drive.
-    # When Unified Pro Studio UI is enabled, write Wan/Qwen outputs directly into
-    # roop_cache/outputs/wan so they automatically appear in the unified Asset Library!
+    # Persist outputs & inputs in Google Drive; keep ALL model weights (including multi-GB Turbo/Lightning LoRAs)
+    # on fast local Colab NVMe SSD so ComfyUI loads models & switches LoRAs at ~3 GB/s instead of 35 MB/s FUSE!
     wan_outputs_dir = (ROOP_DRIVE_CACHE / "outputs" / "wan") if UNIFIED_ROOP_UI else (DRIVE_CACHE / "outputs")
     _link_dir(COMFYUI_DIR / "output", wan_outputs_dir)
     _link_dir(COMFYUI_DIR / "input", DRIVE_CACHE / "inputs")
-    for msub in PERSIST_MODEL_SUBDIRS:
-        _link_dir(COMFYUI_DIR / "models" / msub, DRIVE_CACHE / "models" / msub)
 
     if MODEL_STORAGE_MODE == "drive_symlink":
-        for msub in LARGE_MODEL_SUBDIRS:
+        for msub in PERSIST_MODEL_SUBDIRS + LARGE_MODEL_SUBDIRS:
             _link_dir(COMFYUI_DIR / "models" / msub, DRIVE_CACHE / "models" / msub)
         print(f"[Wan Studio] Linked ALL models/outputs/inputs -> {DRIVE_CACHE} (drive_symlink mode)", flush=True)
     else:
-        # Ensure large model dirs are real local NVMe directories (NOT FUSE symlinks!)
+        # Ensure ALL model dirs (including loras/) are real local NVMe directories (NOT FUSE symlinks!)
         for msub in LARGE_MODEL_SUBDIRS:
             d = COMFYUI_DIR / "models" / msub
             if d.is_symlink():
                 d.unlink()
             d.mkdir(parents=True, exist_ok=True)
+        _stage_drive_loras_to_nvme()
         if LOCAL_MODEL_SOURCE == "drive":
             _parallel_copy_drive_models_to_nvme()
         else:
             ensure_aria2()
             print(
-                f"[Wan Studio] Local NVMe mode: outputs/inputs/loras -> Drive; large models -> local /content SSD via fast aria2c HF",
+                f"[Wan Studio] Local NVMe mode: outputs/inputs -> Drive; models + LoRAs -> local /content NVMe SSD (zero FUSE read stall!)",
                 flush=True,
             )
 
@@ -382,6 +410,8 @@ def main():
     env["STUDIO_OUTPUTS_DIR"] = str(COMFYUI_DIR / "output")
     env["STUDIO_INPUTS_DIR"] = str(COMFYUI_DIR / "input")
     env["STUDIO_PORT"] = "7860"
+    if drive_mounted() and MODEL_STORAGE_MODE != "drive_symlink":
+        env["WAN_DRIVE_LORAS_DIR"] = str(DRIVE_CACHE / "models" / "loras")
 
     subprocess.Popen(
         [sys.executable, "-u", "-m", "studio.server"],

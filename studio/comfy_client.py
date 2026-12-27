@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .config import COMFYUI_API_URL, INPUTS_DIR, MODELS_DIR, OUTPUTS_DIR
+from .config import COMFYUI_API_URL, COMFYUI_DIR, INPUTS_DIR, MODELS_DIR, OUTPUTS_DIR
 
 
 class ComfyClient:
@@ -64,7 +64,24 @@ class ComfyClient:
         if archive:
             local_dest.write_bytes(data)
 
-        # Forward to ComfyUI /upload/image if online
+        # Fast path: when INPUTS_DIR and COMFYUI_DIR/input resolve to the exact same directory
+        # (standard on Colab & RunPod), avoid redundant HTTP multipart upload + duplicate Drive FUSE write!
+        comfy_input_dir = (COMFYUI_DIR / "input").resolve()
+        same_input_dir = False
+        try:
+            same_input_dir = archive and comfy_input_dir.is_dir() and (INPUTS_DIR.resolve() == comfy_input_dir)
+        except Exception:
+            same_input_dir = False
+
+        if same_input_dir:
+            return {
+                "name": safe_name,
+                "local_rel": safe_name,
+                "url": f"/api/media/inputs/{safe_name}",
+                "uploaded_to_comfy": True,
+            }
+
+        # Forward to ComfyUI /upload/image only when ComfyUI is remote or uses a separate input directory
         comfy_name = safe_name
         uploaded_to_comfy = False
         try:
