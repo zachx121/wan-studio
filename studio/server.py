@@ -299,6 +299,20 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 return self._serve_file_with_range(file_path, mime)
 
             if path in ("/api/comfy-view", "/api/wan/comfy-view"):
+                # Fast path: stream directly from local OUTPUTS_DIR / INPUTS_DIR with Range support
+                # (bypasses ComfyUI :8188 event-loop contention & full-file memory buffering)
+                fname = qs.get("filename", [""])[0]
+                sub = qs.get("subfolder", [""])[0]
+                ftype = qs.get("type", ["output"])[0]
+                if fname and ftype in ("output", "input"):
+                    base_dir = config.OUTPUTS_DIR if ftype == "output" else config.INPUTS_DIR
+                    cand = (base_dir / sub / fname).resolve() if sub else (base_dir / fname).resolve()
+                    try:
+                        if str(cand).startswith(str(base_dir.resolve())) and cand.is_file():
+                            mime, _ = mimetypes.guess_type(str(cand))
+                            return self._serve_file_with_range(cand, mime or "application/octet-stream")
+                    except Exception:
+                        pass
                 data, mime = comfy_client.client.proxy_view(parsed.query)
                 return self._send_bytes(data, mime)
 
