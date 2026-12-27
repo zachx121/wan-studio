@@ -370,6 +370,19 @@ class WanJobTracker:
                 job["progress"] = job["error"][:80]
         return job
 
+    def clear_finished(self) -> int:
+        """Remove finished/failed/cancelled generation and download records from the queue list (keeps output files intact)."""
+        with self._lock:
+            to_del = [
+                jid for jid, job in self._jobs.items()
+                if job.get("status") in ("done", "failed", "cancelled")
+            ]
+            for jid in to_del:
+                self._jobs.pop(jid, None)
+            gen_cleared = len(to_del)
+        dl_cleared = downloader.downloader.clear_finished()
+        return gen_cleared + dl_cleared
+
     def list_jobs(self) -> List[Dict[str, Any]]:
         now = time.time()
         cutoff = now - 86400  # Keep last 24h to match Roop Studio queue policy

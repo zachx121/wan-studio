@@ -974,6 +974,10 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                     wan_jobs.tracker.mark_cancelled(jid)
                 return self._send_json({"ok": True, "comfy": res})
 
+            if path == "/api/wan/jobs/clear-finished":
+                cleared = wan_jobs.tracker.clear_finished()
+                return self._send_json({"ok": True, "cleared": cleared})
+
             if path == "/api/generate/custom":
                 wf = body.get("workflow")
                 if not isinstance(wf, dict):

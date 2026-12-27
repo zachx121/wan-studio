@@ -23,6 +23,13 @@ class DownloadManager:
         with self._lock:
             return sorted(self.tasks.values(), key=lambda x: x["created_at"], reverse=True)
 
+    def clear_finished(self) -> int:
+        with self._lock:
+            to_del = [tid for tid, t in self.tasks.items() if t.get("status") in ("completed", "error")]
+            for tid in to_del:
+                self.tasks.pop(tid, None)
+            return len(to_del)
+
     def start_download(
         self,
         url: str,
