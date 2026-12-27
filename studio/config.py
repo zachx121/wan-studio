@@ -155,7 +155,6 @@ MODEL_PACKS = {
                 "filename": "bfs_face_v1_qwen_image_edit_2509.safetensors",
                 "url": "https://huggingface.co/Alissonerdx/BFS-Best-Face-Swap/resolve/main/bfs_face_v1_qwen_image_edit_2509.safetensors",
                 "size_gb": 0.56,
-                "optional": True,
             },
         ],
     },
@@ -320,6 +319,7 @@ DEFAULT_QWEN_EDIT_MODELS = {
     "vae": "qwen_image_vae.safetensors",
     "lightning_lora": "Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16.safetensors",
     "unrestricted_lora": "qwen-image-edit-plus-nsfw-lora.safetensors",
+    "bfs_face_lora": "bfs_face_v1_qwen_image_edit_2509.safetensors",
 }
 
 DEFAULT_WAN_ANIMATE_MODELS = {

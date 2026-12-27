@@ -420,6 +420,7 @@ def build_qwen_edit_workflow(
     loras: Optional[List[Dict[str, Any]]] = None,
     models: Optional[Dict[str, str]] = None,
     filename_prefix: str = "qwen_edit/Qwen_Edit",
+    auto_face_lock: bool = False,
     preserve_makeup: bool = False,
     makeup_ref_slot: Optional[int] = None,
     makeup_prompt: str = "",
@@ -430,9 +431,11 @@ def build_qwen_edit_workflow(
       - UNETLoader, CLIPLoader (type="qwen_image"), VAELoader, LoadImage (1..3)
       - LoraLoaderModelOnly, ModelSamplingAuraFlow, CFGNorm
       - TextEncodeQwenImageEditPlus, EmptySD3LatentImage, KSampler, VAEDecode, SaveImage
-    When preserve_makeup=True, chains a 2nd native Qwen-Image-Edit pass (without BFS/identity LoRAs)
-    that transfers exact eye/lip/blush/mole makeup from the face reference onto Pass 1's output while
-    strictly preserving Pass 1's hairstyle, head-to-body ratio, full-body framing, outfit, and background.
+    Optional chained refinement passes inside the same graph (reusing VRAM-resident UNET/CLIP/VAE):
+      - auto_face_lock=True: chains a BFS Face V1 face-only identity-lock pass (image1=face ref, image2=Pass 1 outfit output)
+        so "人物换装融合" delivers outfit swap + exact face alignment in one click (auto-skipped if Pass 1 already runs BFS).
+      - preserve_makeup=True: chains a clean native Qwen-Image-Edit 3D makeup restoration pass (without BFS LoRA)
+        transferring exact eye/lip/mole/3D contour makeup from the face reference onto the locked face.
     """
     m = {**DEFAULT_QWEN_EDIT_MODELS, **(models or {})}
     actual_seed = _normalize_seed(seed)
@@ -507,19 +510,91 @@ def build_qwen_edit_workflow(
     wf["16"] = {"class_type": "VAEDecode", "inputs": {"samples": ["15", 0], "vae": ["2", 0]}}
 
     final_img_ref = ["16", 0]
-    if preserve_makeup:
-        # Determine which uploaded image holds the reference face/makeup
-        slot = makeup_ref_slot
-        if slot not in (1, 2, 3):
-            uses_head_swap = any("bfs_head" in (it.get("name") or "").lower() for it in (loras or []))
-            slot = 2 if (uses_head_swap and image2) else 1
-        if slot == 3 and image3:
-            ref_node = ["6", 0]
-        elif slot == 2 and image2:
-            ref_node = ["5", 0]
-        else:
-            ref_node = ["4", 0]
 
+    # Determine which uploaded image holds the reference face/makeup (shared by auto_face_lock & preserve_makeup)
+    already_uses_bfs = any(
+        ("bfs_face" in (it.get("name") or "").lower() or "bfs_head" in (it.get("name") or "").lower())
+        for it in (loras or [])
+    )
+    slot = makeup_ref_slot
+    if slot not in (1, 2, 3):
+        uses_head_swap = any("bfs_head" in (it.get("name") or "").lower() for it in (loras or []))
+        slot = 2 if (uses_head_swap and image2) else 1
+    if slot == 3 and image3:
+        ref_node = ["6", 0]
+    elif slot == 2 and image2:
+        ref_node = ["5", 0]
+    else:
+        ref_node = ["4", 0]
+
+    # Optional Pass 1.5: Automatic BFS Face V1 face-only identity lock after outfit fusion
+    if auto_face_lock and not already_uses_bfs:
+        bfs_model_ref: List[Any] = ["3", 0]
+        if lightning_name:
+            wf["180"] = {
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": {"lora_name": lightning_name, "strength_model": 1.0, "model": ["3", 0]},
+            }
+            bfs_model_ref = ["180", 0]
+        wf["181"] = {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {
+                "lora_name": m.get("bfs_face_lora", "bfs_face_v1_qwen_image_edit_2509.safetensors"),
+                "strength_model": 1.0,
+                "model": bfs_model_ref,
+            },
+        }
+        bfs_face_prompt = (
+            "Face swap: accurately transfer ONLY the exact facial features, eyes, eyebrows, nose, lips, and facial identity "
+            "from the person in picture 1 onto the person in picture 2. "
+            "Strictly preserve picture 2's exact full-body framing, camera distance, head size, head-to-body proportion, "
+            "hairstyle, outfit, accessories, pose, lighting, and background with zero changes to hair or clothing."
+        )
+        wf["182"] = {"class_type": "ModelSamplingAuraFlow", "inputs": {"shift": float(shift), "model": ["181", 0]}}
+        wf["183"] = {"class_type": "CFGNorm", "inputs": {"strength": 1.0, "model": ["182", 0]}}
+        wf["184"] = {
+            "class_type": "TextEncodeQwenImageEditPlus",
+            "inputs": {
+                "clip": ["1", 0],
+                "vae": ["2", 0],
+                "prompt": bfs_face_prompt,
+                "image1": ref_node,
+                "image2": final_img_ref,
+            },
+        }
+        wf["185"] = {
+            "class_type": "TextEncodeQwenImageEditPlus",
+            "inputs": {
+                "clip": ["1", 0],
+                "vae": ["2", 0],
+                "prompt": negative_prompt.strip() if negative_prompt else "",
+                "image1": ref_node,
+                "image2": final_img_ref,
+            },
+        }
+        wf["186"] = {
+            "class_type": "EmptySD3LatentImage",
+            "inputs": {"width": int(width), "height": int(height), "batch_size": 1},
+        }
+        wf["187"] = {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": actual_seed + 1,
+                "steps": total_steps,
+                "cfg": actual_cfg,
+                "sampler_name": "euler",
+                "scheduler": "simple",
+                "denoise": 1.0,
+                "model": ["183", 0],
+                "positive": ["184", 0],
+                "negative": ["185", 0],
+                "latent_image": ["186", 0],
+            },
+        }
+        wf["188"] = {"class_type": "VAEDecode", "inputs": {"samples": ["187", 0], "vae": ["2", 0]}}
+        final_img_ref = ["188", 0]
+
+    if preserve_makeup:
         # Pass 2 uses clean base model (+ only Lightning LoRA if enabled), dropping BFS LoRA so makeup isn't washed out
         pass2_model_ref: List[Any] = ["3", 0]
         if lightning_name:
@@ -556,7 +631,7 @@ def build_qwen_edit_workflow(
                 "clip": ["1", 0],
                 "vae": ["2", 0],
                 "prompt": final_makeup_prompt,
-                "image1": ["16", 0],
+                "image1": final_img_ref,
                 "image2": ref_node,
             },
         }
@@ -566,7 +641,7 @@ def build_qwen_edit_workflow(
                 "clip": ["1", 0],
                 "vae": ["2", 0],
                 "prompt": makeup_neg,
-                "image1": ["16", 0],
+                "image1": final_img_ref,
                 "image2": ref_node,
             },
         }
@@ -577,7 +652,7 @@ def build_qwen_edit_workflow(
         wf["26"] = {
             "class_type": "KSampler",
             "inputs": {
-                "seed": actual_seed + 1,
+                "seed": actual_seed + 2,
                 "steps": total_steps,
                 "cfg": actual_cfg,
                 "sampler_name": "euler",

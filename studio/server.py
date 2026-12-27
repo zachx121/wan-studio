@@ -406,6 +406,7 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                     seed=body.get("seed"),
                     loras=body.get("loras", []),
                     filename_prefix=body.get("filename_prefix", "qwen_edit/Qwen_Edit"),
+                    auto_face_lock=bool(body.get("auto_face_lock", False)),
                     preserve_makeup=bool(body.get("preserve_makeup", False)),
                     makeup_ref_slot=int(body["makeup_ref_slot"]) if body.get("makeup_ref_slot") in (1, 2, 3, "1", "2", "3") else None,
                     makeup_prompt=body.get("makeup_prompt", ""),
