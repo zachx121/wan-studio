@@ -337,12 +337,19 @@ def start_tunnel(
     retries: int = 3,
     timeout_sec: float = 25.0,
 ) -> str:
-    """Start a Cloudflare Quick Tunnel with retry + backoff against 429 burst limits."""
+    """Start a Cloudflare Quick Tunnel with retry + backoff against 429 burst limits.
+    Defaults to --protocol http2 (TCP/TLS) to avoid QUIC/UDP packet-loss throttling on proxies/ISPs.
+    """
     pattern = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
+    cf_proto = os.environ.get("CLOUDFLARED_PROTOCOL", "http2").strip().lower()
+    cmd = [cloudflared_bin, "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"]
+    if cf_proto in ("http2", "quic", "auto"):
+        cmd.extend(["--protocol", cf_proto])
+
     for attempt in range(1, max(1, retries) + 1):
         log_file = open(log_path, "w")
         proc = subprocess.Popen(
-            [cloudflared_bin, "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"],
+            cmd,
             stdout=log_file,
             stderr=subprocess.STDOUT,
             start_new_session=True,
@@ -469,12 +476,12 @@ def main():
     ])
 
     # Tunnel strategy:
-    # - When UNIFIED_ROOP_UI=1 (default): prioritize Unified Pro Studio (:6006) as the ONLY Quick Tunnel
-    #   by default so Cloudflare trycloudflare.com per-IP burst rate limits can never starve :6006.
-    # - Extra tunnels (:8188 ComfyUI Canvas / :7860 standalone Wan Studio) are opt-in via
-    #   EXPOSE_COMFY_TUNNEL=1 / EXPOSE_STANDALONE_WAN_TUNNEL=1 (or auto-fallback if :6006 fails).
-    cf = ensure_cloudflared()
-    expose_comfy = os.environ.get("EXPOSE_COMFY_TUNNEL", "0" if UNIFIED_ROOP_UI else "1") == "1"
+    # - Emit UNIFIED_LOCAL_READY=http://127.0.0.1:6006 immediately once :6006 is healthy so Colab Cell 5
+    #   can expose the official Google Colab high-speed proxyPort(6006) URL without waiting for cloudflared.
+    # - When ENABLE_CLOUDFLARED=1 (default): allocate the #1 Quick Tunnel (--protocol http2) to :6006 as backup.
+    enable_cf = os.environ.get("ENABLE_CLOUDFLARED", "1") != "0"
+    cf = ensure_cloudflared() if enable_cf else ""
+    expose_comfy = enable_cf and os.environ.get("EXPOSE_COMFY_TUNNEL", "0" if UNIFIED_ROOP_UI else "1") == "1"
     comfy_public_url = "http://127.0.0.1:8188"
     studio_public_url = "http://127.0.0.1:7860"
 
@@ -542,12 +549,16 @@ def main():
                 except Exception:
                     pass
             if unified_ready:
-                unified_public_url = start_tunnel(cf, 6006, "/content/cf_unified.log", retries=4)
+                print("[Wan Studio] UNIFIED_LOCAL_READY=http://127.0.0.1:6006", flush=True)
+                if enable_cf:
+                    unified_public_url = start_tunnel(cf, 6006, "/content/cf_unified.log", retries=4)
+                else:
+                    unified_public_url = "http://127.0.0.1:6006"
         except Exception as e:
             print(f"[Wan Studio] Unified frontend skipped ({e}); fallback to standalone Wan Studio.", flush=True)
 
-    # Open optional secondary tunnels only if explicitly enabled or Unified failed
-    need_standalone_tunnel = (
+    # Open optional secondary tunnels only if cloudflared is enabled and explicitly needed
+    need_standalone_tunnel = enable_cf and (
         not UNIFIED_ROOP_UI
         or not unified_public_url.startswith("https://")
         or os.environ.get("EXPOSE_STANDALONE_WAN_TUNNEL", "0") == "1"
