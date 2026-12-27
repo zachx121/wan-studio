@@ -11,14 +11,24 @@ class WanJobTracker:
         self._lock = threading.Lock()
         self._jobs: Dict[str, Dict[str, Any]] = {}
 
-    def register_generation(self, prompt_id: str, kind: str, filename: str, engine: str = "Wan 2.2"):
+    def register_generation(
+        self,
+        prompt_id: str,
+        kind: str,
+        filename: str,
+        engine: str = "Wan 2.2",
+        summary: str = "",
+        detail: Dict[str, Any] = None,
+    ):
         now = time.time()
         with self._lock:
             self._jobs[prompt_id] = {
                 "id": prompt_id,
-                "kind": kind,  # "wan_i2v" | "wan_flf2v" | "qwen_t2i" | "custom_wf"
+                "kind": kind,  # "wan_i2v" | "wan_flf2v" | "qwen_t2i" | "qwen_edit" | "minimax_h3" | "scail2_animate" | "wan_animate"
                 "filename": filename,
                 "engine": engine,
+                "summary": summary or "",
+                "detail": detail or {},
                 "status": "pending",
                 "pct": 0,
                 "progress": "已入队",
@@ -111,6 +121,8 @@ class WanJobTracker:
                     "outputs": job["outputs"],
                     "error": job["error"],
                     "engine": job["engine"],
+                    "summary": job.get("summary", ""),
+                    "detail": job.get("detail") or {},
                     "created_at": job["created_at"],
                 }
             )
@@ -127,6 +139,7 @@ class WanJobTracker:
                 continue
             status = dl_status_map.get(d["status"], "pending")
             prog = f"{d['progress']}% ({d['speed_mbps']} MB/s)" if status == "running" else (d["error"] or status)
+            dl_summary = f"[下载] {d['filename']}"
             out.append(
                 {
                     "id": f"dl-{d['id']}",
@@ -141,6 +154,13 @@ class WanJobTracker:
                     "outputs": [],
                     "error": d["error"],
                     "engine": "LoRA Downloader",
+                    "summary": dl_summary,
+                    "detail": {
+                        "tag": "下载",
+                        "summary": dl_summary,
+                        "inputs": [{"label": "文件", "value": d["filename"]}],
+                        "params": f"{d.get('subdir', 'loras')} · {prog}",
+                    },
                     "created_at": d["created_at"],
                 }
             )

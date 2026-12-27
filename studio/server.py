@@ -383,7 +383,19 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 res = comfy_client.client.queue_prompt(wf)
                 if res.get("ok") and res.get("prompt_id"):
                     res["job_id"] = res["prompt_id"]
-                    wan_jobs.tracker.register_generation(res["prompt_id"], "qwen_t2i", "Qwen_T2I.png", engine="Qwen-Image")
+                    p_short = (body.get("prompt") or "").strip().replace("\n", " ")[:48]
+                    t2i_summary = f"[文生图] {p_short or 'Qwen-Image'}"
+                    t2i_detail = {
+                        "tag": "文生图",
+                        "summary": t2i_summary,
+                        "inputs": [],
+                        "params": f"{int(body.get('width', 896))}×{int(body.get('height', 1152))} · {'4步加速' if body.get('use_lightning', True) else '标准采样'}",
+                        "prompt": (body.get("prompt") or "").strip()[:180],
+                    }
+                    wan_jobs.tracker.register_generation(
+                        res["prompt_id"], "qwen_t2i", "Qwen_T2I.png", engine="Qwen-Image",
+                        summary=t2i_summary, detail=t2i_detail,
+                    )
                 res["workflow"] = wf
                 return self._send_json(res, status=200 if res.get("ok") else 502)
 
@@ -431,7 +443,27 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 res = comfy_client.client.queue_prompt(wf)
                 if res.get("ok") and res.get("prompt_id"):
                     res["job_id"] = res["prompt_id"]
-                    wan_jobs.tracker.register_generation(res["prompt_id"], "qwen_edit", "Qwen_Edit.png", engine="Qwen-Image-Edit")
+                    imgs = [x for x in (image1, (body.get("image2") or "").strip(), (body.get("image3") or "").strip()) if x]
+                    img_bases = [Path(x).name for x in imgs]
+                    edit_summary = f"[修图] {' + '.join(img_bases)}"
+                    flags = []
+                    if body.get("use_lightning", True):
+                        flags.append("4步加速")
+                    if body.get("auto_face_lock"):
+                        flags.append("自动BFS锁脸")
+                    if body.get("preserve_makeup"):
+                        flags.append("3D妆容复刻")
+                    edit_detail = {
+                        "tag": "修图",
+                        "summary": edit_summary,
+                        "inputs": [{"label": f"图{i+1}", "value": b} for i, b in enumerate(img_bases)],
+                        "params": f"{int(body.get('width', 896))}×{int(body.get('height', 1152))}" + (f" · {' / '.join(flags)}" if flags else ""),
+                        "prompt": (body.get("prompt") or "").strip()[:180],
+                    }
+                    wan_jobs.tracker.register_generation(
+                        res["prompt_id"], "qwen_edit", "Qwen_Edit.png", engine="Qwen-Image-Edit",
+                        summary=edit_summary, detail=edit_detail,
+                    )
                 res["workflow"] = wf
                 return self._send_json(res, status=200 if res.get("ok") else 502)
 
@@ -479,7 +511,22 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                     res["job_id"] = res["prompt_id"]
                     kind = "wan_flf2v" if end_image else "wan_i2v"
                     fname = "Wan22_FLF2V.mp4" if end_image else "Wan22_I2V.mp4"
-                    wan_jobs.tracker.register_generation(res["prompt_id"], kind, fname, engine="Wan 2.2")
+                    s_name = Path(start_image).name
+                    e_name = Path(end_image).name if end_image else ""
+                    i2v_tag = "首尾帧" if end_image else "图生视频"
+                    i2v_summary = f"[{i2v_tag}] {s_name} -> {e_name}" if end_image else f"[{i2v_tag}] {s_name}"
+                    i2v_inputs = [{"label": "首帧", "value": s_name}] + ([{"label": "尾帧", "value": e_name}] if end_image else [])
+                    i2v_detail = {
+                        "tag": i2v_tag,
+                        "summary": i2v_summary,
+                        "inputs": i2v_inputs,
+                        "params": f"{int(body.get('width', 832))}×{int(body.get('height', 480))} · {int(body.get('length', 81))}帧 · {'4步加速' if body.get('use_lightning', True) else '标准采样'}",
+                        "prompt": (body.get("prompt") or "").strip()[:180],
+                    }
+                    wan_jobs.tracker.register_generation(
+                        res["prompt_id"], kind, fname, engine="Wan 2.2",
+                        summary=i2v_summary, detail=i2v_detail,
+                    )
                 res["workflow"] = wf
                 return self._send_json(res, status=200 if res.get("ok") else 502)
 
@@ -636,7 +683,44 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 res = comfy_client.client.queue_prompt(wf)
                 if res.get("ok") and res.get("prompt_id"):
                     res["job_id"] = res["prompt_id"]
-                    wan_jobs.tracker.register_generation(res["prompt_id"], job_kind, job_fname, engine=job_engine)
+                    ref_base = Path(ref_img).name
+                    vid_base = Path(drv_vid).name
+                    h3_mode = (body.get("mode") or "character_swap").strip().lower()
+                    if engine == "minimax_h3" and h3_mode == "outfit_tryon":
+                        anim_tag = "换装"
+                        extra_cnt = len(body.get("extra_reference_images") or []) if isinstance(body.get("extra_reference_images"), list) else 0
+                        ref_label = f"{ref_base} (+{extra_cnt}图)" if extra_cnt > 0 else ref_base
+                    else:
+                        anim_tag = "迁移"
+                        ref_label = ref_base
+                    anim_summary = f"[{anim_tag}] {ref_label} -> {vid_base}"
+                    anim_inputs = [
+                        {"label": "服装图" if anim_tag == "换装" else "参考图", "value": ref_label},
+                        {"label": "参考视频", "value": vid_base},
+                    ]
+                    if engine == "minimax_h3" and h3_mode == "outfit_tryon" and isinstance(body.get("extra_reference_images"), list):
+                        ex_names = [Path(x).name for x in body.get("extra_reference_images") if isinstance(x, str) and x.strip()]
+                        if ex_names:
+                            anim_inputs[0]["value"] = ", ".join([ref_base] + ex_names)
+                    dur_label = f"{dur_sec_val:g}s" if (dur_sec_val is not None and dur_sec_val > 0) else "跟随原视频"
+                    p_parts = [f"{int(body.get('width', 576))}×{int(body.get('height', 1024))}", dur_label]
+                    if engine == "minimax_h3":
+                        p_parts.append("8步Turbo" if body.get("use_lightning", True) else "20步")
+                        if h3_mode != "outfit_tryon" and body.get("use_charswap_lora"):
+                            p_parts.append("CharSwap V1.5")
+                    if body.get("keep_audio", True):
+                        p_parts.append("原声")
+                    anim_detail = {
+                        "tag": anim_tag,
+                        "summary": anim_summary,
+                        "inputs": anim_inputs,
+                        "params": " · ".join(p_parts),
+                        "prompt": (body.get("prompt") or "").strip()[:180],
+                    }
+                    wan_jobs.tracker.register_generation(
+                        res["prompt_id"], job_kind, job_fname, engine=job_engine,
+                        summary=anim_summary, detail=anim_detail,
+                    )
                 res["workflow"] = wf
                 return self._send_json(res, status=200 if res.get("ok") else 502)
 
