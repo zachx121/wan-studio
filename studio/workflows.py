@@ -1193,18 +1193,18 @@ def build_minimax_h3_ref2va_workflow(
         prompt_text = (
             "subject_definitions:\n"
             f"<Outfit 1> is ONLY the clothing/garment design shown across {pic_refs}{view_hint}. "
-            "Replicate every fabric color, cut, collar, piping, button, badge, stripe pattern, and hem detail of <Outfit 1> faithfully "
-            "from every angle as the dancer moves or turns.\n"
-            "<Subject 1> is the EXACT SAME real dancer from <Video 1> — STRICTLY preserve her exact original face, facial structure, "
-            "makeup, expression, hairstyle, skin tone, height, slim body proportions, legs, original stockings/footwear, and personal identity.\n\n"
+            "Replicate every fabric color, cut, collar, piping, button, badge, pattern, and hem detail of <Outfit 1> faithfully "
+            "from every angle as the person moves or turns.\n"
+            "<Subject 1> is the EXACT SAME real person from <Video 1> — STRICTLY preserve their exact original face, facial structure, "
+            "makeup, expression, hairstyle, skin tone, body proportions, limbs, original stockings/footwear, and personal identity.\n\n"
             "integrated_multimodal_description:\n"
-            "[Shot 1] A realistic, sharp handheld smartphone full-body dance video keeping the exact room environment, camera framing, lighting, "
-            "timing, and full-body dance choreography of <Video 1>. "
-            "Keep <Subject 1>'s exact face, hair, head-to-body ratio, legs, shoes, and every movement completely unchanged from <Video 1>; "
-            "ONLY replace her clothing with <Outfit 1> fitted naturally onto her body with realistic cloth draping, crisp pattern continuity, "
-            "crisp fingers, and authentic indoor shadows."
+            "[Shot 1] A realistic, sharp video strictly preserving the exact scene, environment, camera framing, camera motion, lighting, "
+            "timing, posture, and every body movement of <Video 1> without inventing any extra motion. "
+            "Keep <Subject 1>'s exact face, hair, body proportions, limbs, footwear, and every action completely unchanged from <Video 1>; "
+            "ONLY replace the corresponding clothing with <Outfit 1> fitted naturally onto their body with realistic cloth draping, "
+            "crisp pattern continuity, anatomically accurate hands and fingers, and natural lighting and shadows matching <Video 1>."
             + (f" {extra_desc}" if extra_desc else "")
-            + "\n\noverall_soundscape:\nSynchronize cleanly to the upbeat rhythmic music from <Video 1>.\n\nnon_diegetic_music:\nOriginal music track from <Video 1>."
+            + "\n\noverall_soundscape:\nPreserve the exact original audio and timing of <Video 1>."
         )
     else:
         pic_refs = " and ".join(f"<Picture {i + 1}>" for i in range(len(all_ref_imgs)))
@@ -1212,12 +1212,13 @@ def build_minimax_h3_ref2va_workflow(
             "subject_definitions:\n"
             f"<Subject 1> is the person in {pic_refs}, preserving their exact face, makeup, hairstyle, outfit, accessories, and body proportions.\n\n"
             "integrated_multimodal_description:\n"
-            "[Shot 1] A realistic, sharp handheld smartphone full-body video matching the exact room environment, camera framing, lighting, timing, "
-            "and full-body dance choreography of <Video 1>. Replace the person in <Video 1> completely with <Subject 1>. "
-            "<Subject 1> faithfully mirrors every head movement, expression, shoulder sway, hip motion, footstep, and hand gesture from <Video 1> "
-            "with crisp fingers, natural physics, realistic fabric movement, and natural indoor shadows."
+            "[Shot 1] A realistic, sharp video strictly preserving the exact scene, environment, camera framing, camera motion, lighting, "
+            "timing, posture, and every movement of <Video 1> without inventing any extra motion. "
+            "Replace the person in <Video 1> completely with <Subject 1>. "
+            "<Subject 1> faithfully mirrors every exact head movement, facial expression, body posture, gait, and hand gesture from <Video 1> "
+            "with anatomically accurate fingers, natural physics, realistic fabric movement, and natural shadows matching <Video 1>."
             + (f" {extra_desc}" if extra_desc else "")
-            + "\n\noverall_soundscape:\nSynchronize cleanly to the upbeat rhythmic music from <Video 1>.\n\nnon_diegetic_music:\nOriginal music track from <Video 1>."
+            + "\n\noverall_soundscape:\nPreserve the exact original audio and timing of <Video 1>."
         )
 
     active_loras: List[Dict[str, Any]] = []
