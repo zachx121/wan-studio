@@ -3,8 +3,10 @@ import hashlib
 import json
 import mimetypes
 import os
+import re
 import shutil
 import subprocess
+import threading
 import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,6 +14,60 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from . import assets, comfy_client, comfy_ws, config, downloader, eta_estimator, lora_inspector, telemetry, wan_jobs, workflows
+
+_HOT_CACHE_DIR = Path("/tmp/wan_media_hotcache")
+_HOT_CACHE_MAX_FILE = 100 * 1024 * 1024  # Cache files <= 100 MB on local NVMe
+_HOT_CACHE_MAX_TOTAL = 512 * 1024 * 1024  # 512 MB LRU cap
+_hot_cache_lock = threading.Lock()
+
+
+def _resolve_nvme_hot_file(file_path: Path) -> Path:
+    """
+    Serve recently generated/viewed media from fast local NVMe SSD (/tmp) instead of
+    re-reading Google Drive FUSE on every preview/download request.
+    Falls back transparently to original file_path on any error or files > 100 MB.
+    """
+    try:
+        sp = str(file_path)
+        # Only mirror when file resides on slow FUSE (e.g. /content/drive)
+        if "/drive/" not in sp and not sp.startswith("/content/drive"):
+            return file_path
+        st = file_path.stat()
+        if st.st_size <= 0 or st.st_size > _HOT_CACHE_MAX_FILE:
+            return file_path
+        key = hashlib.md5(f"{sp}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()
+        _HOT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        cached = _HOT_CACHE_DIR / f"{key}{file_path.suffix.lower()}"
+        if cached.is_file() and cached.stat().st_size == st.st_size:
+            try:
+                os.utime(cached, None)
+            except Exception:
+                pass
+            return cached
+        with _hot_cache_lock:
+            if cached.is_file() and cached.stat().st_size == st.st_size:
+                return cached
+            tmp = _HOT_CACHE_DIR / f".tmp_{key}_{os.getpid()}"
+            shutil.copyfile(file_path, tmp)
+            os.replace(tmp, cached)
+            # Prune LRU if over 512 MB
+            entries = sorted(
+                (p for p in _HOT_CACHE_DIR.iterdir() if p.is_file() and not p.name.startswith(".tmp_")),
+                key=lambda p: p.stat().st_mtime,
+            )
+            total = sum(p.stat().st_size for p in entries)
+            for old in entries:
+                if total <= _HOT_CACHE_MAX_TOTAL or old == cached:
+                    break
+                try:
+                    sz = old.stat().st_size
+                    old.unlink()
+                    total -= sz
+                except Exception:
+                    pass
+        return cached
+    except Exception:
+        return file_path
 
 ws_listener = comfy_ws.ComfyWSListener(on_event=wan_jobs.tracker.on_comfy_event)
 
@@ -169,9 +225,11 @@ class WanStudioHandler(BaseHTTPRequestHandler):
         return json.loads(raw.decode("utf-8"))
 
     def _serve_file_with_range(self, file_path: Path, content_type: str, download: bool = False):
-        st = file_path.stat()
+        orig_name = file_path.name
+        serve_path = _resolve_nvme_hot_file(file_path)
+        st = serve_path.stat()
         size = st.st_size
-        etag = f'"{size}-{int(st.st_mtime)}"'
+        etag = f'"{size}-{int(file_path.stat().st_mtime)}"'
         if not download and self.headers.get("If-None-Match") == etag:
             self.send_response(HTTPStatus.NOT_MODIFIED)
             self.send_header("ETag", etag)
@@ -181,8 +239,10 @@ class WanStudioHandler(BaseHTTPRequestHandler):
 
         disp_header = None
         if download:
-            safe_fn = urllib.parse.quote(file_path.name)
-            disp_header = f"attachment; filename*=UTF-8''{safe_fn}"
+            ascii_fn = re.sub(r"[^\x20-\x7e]", "_", orig_name).replace('"', "_")
+            safe_fn = urllib.parse.quote(orig_name)
+            disp_header = f'attachment; filename="{ascii_fn}"; filename*=UTF-8\'\'{safe_fn}'
+        cache_ctrl = "no-store" if download else "private, max-age=3600"
 
         chunk_sz = 262144  # 256 KB streaming chunks (4x larger than 64KB for FUSE + tunnel throughput)
         range_header = self.headers.get("Range")
@@ -203,11 +263,11 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
                 self.send_header("Content-Length", str(chunk_len))
                 self.send_header("ETag", etag)
-                self.send_header("Cache-Control", "private, max-age=3600")
+                self.send_header("Cache-Control", cache_ctrl)
                 if disp_header:
                     self.send_header("Content-Disposition", disp_header)
                 self.end_headers()
-                with open(file_path, "rb") as fp:
+                with open(serve_path, "rb") as fp:
                     fp.seek(start)
                     remaining = chunk_len
                     while remaining > 0:
@@ -216,25 +276,32 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                             break
                         self.wfile.write(buf)
                         remaining -= len(buf)
+                self.wfile.flush()
+                return
+            except (BrokenPipeError, ConnectionResetError):
                 return
             except Exception:
                 pass
 
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Accept-Ranges", "bytes")
-        self.send_header("Content-Length", str(size))
-        self.send_header("ETag", etag)
-        self.send_header("Cache-Control", "private, max-age=3600")
-        if disp_header:
-            self.send_header("Content-Disposition", disp_header)
-        self.end_headers()
-        with open(file_path, "rb") as fp:
-            while True:
-                buf = fp.read(chunk_sz)
-                if not buf:
-                    break
-                self.wfile.write(buf)
+        try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(size))
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache_ctrl)
+            if disp_header:
+                self.send_header("Content-Disposition", disp_header)
+            self.end_headers()
+            with open(serve_path, "rb") as fp:
+                while True:
+                    buf = fp.read(chunk_sz)
+                    if not buf:
+                        break
+                    self.wfile.write(buf)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def do_HEAD(self):
         parsed = urllib.parse.urlparse(self.path)

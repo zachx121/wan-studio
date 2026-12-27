@@ -346,7 +346,8 @@ class WanJobTracker:
                 if rewritten_outs:
                     raw_url = rewritten_outs[0].get("url", "")
                     job["output_url"] = raw_url
-                    job["download_url"] = raw_url
+                    sep = "&" if "?" in raw_url else "?"
+                    job["download_url"] = f"{raw_url}{sep}download=1" if raw_url and "download=1" not in raw_url else raw_url
                     job["filename"] = rewritten_outs[0].get("filename") or job["filename"]
                 if not job.get("calibrated_recorded") and job.get("est_params"):
                     job["calibrated_recorded"] = True

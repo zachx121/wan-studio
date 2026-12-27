@@ -350,6 +350,24 @@ def start_tunnel(cloudflared_bin: str, port: int, log_path: str) -> str:
     return f"http://127.0.0.1:{port}"
 
 
+def _is_http_alive(url: str, timeout: float = 2.0) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def _stop_stale_processes(patterns):
+    """Terminate stale background processes from a previous Cell 5 run so hot-restarts actually load fresh code."""
+    for pat in patterns:
+        subprocess.run(["pkill", "-f", pat], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.8)
+    for pat in patterns:
+        subprocess.run(["pkill", "-9", "-f", pat], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.3)
+
+
 def main():
     arm_auto_shutdown(AUTO_STOP_HOURS)
 
@@ -367,39 +385,46 @@ def main():
 
     subprocess.run(["bash", str(REPO_DIR / "deploy" / "install_comfyui.sh"), MODEL_PRESET], env=env, check=True)
 
-    # 3. Start ComfyUI (:8188) and wait until ready
-    comfy_args = [
-        sys.executable, str(COMFYUI_DIR / "main.py"),
-        "--listen", "127.0.0.1", "--port", "8188", "--enable-cors-header", "*",
-    ]
-    if os.environ.get("COMFYUI_EXTRA_ARGS"):
-        comfy_args.extend(os.environ["COMFYUI_EXTRA_ARGS"].split())
-    subprocess.Popen(
-        comfy_args,
-        stdout=open("/content/comfyui.log", "w"),
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
+    # 3. Start ComfyUI (:8188) only if not already healthy (keeps 39GB H3 models warm in VRAM on Cell 5 hot-restart!)
+    comfy_ready = _is_http_alive("http://127.0.0.1:8188/system_stats", timeout=2.0)
+    if comfy_ready:
+        print("[Wan Studio] ComfyUI (:8188) already running & healthy (preserving GPU VRAM models).", flush=True)
+    else:
+        comfy_args = [
+            sys.executable, str(COMFYUI_DIR / "main.py"),
+            "--listen", "127.0.0.1", "--port", "8188", "--enable-cors-header", "*",
+        ]
+        if os.environ.get("COMFYUI_EXTRA_ARGS"):
+            comfy_args.extend(os.environ["COMFYUI_EXTRA_ARGS"].split())
+        subprocess.Popen(
+            comfy_args,
+            stdout=open("/content/comfyui.log", "w"),
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
 
-    comfy_ready = False
-    print("[Wan Studio] Waiting for ComfyUI (:8188) to initialize...", flush=True)
-    for _ in range(90):
-        time.sleep(1)
-        try:
-            with urllib.request.urlopen("http://127.0.0.1:8188/system_stats", timeout=2) as r:
-                if r.status == 200:
-                    comfy_ready = True
-                    break
-        except Exception:
-            pass
-    if not comfy_ready:
-        print("[Wan Studio] WARNING: ComfyUI did not respond within 90s. Tail of /content/comfyui.log:", flush=True)
-        try:
-            print(Path("/content/comfyui.log").read_text(errors="ignore")[-2000:], flush=True)
-        except Exception:
-            pass
+        print("[Wan Studio] Waiting for ComfyUI (:8188) to initialize...", flush=True)
+        for _ in range(90):
+            time.sleep(1)
+            if _is_http_alive("http://127.0.0.1:8188/system_stats", timeout=2.0):
+                comfy_ready = True
+                break
+        if not comfy_ready:
+            print("[Wan Studio] WARNING: ComfyUI did not respond within 90s. Tail of /content/comfyui.log:", flush=True)
+            try:
+                print(Path("/content/comfyui.log").read_text(errors="ignore")[-2000:], flush=True)
+            except Exception:
+                pass
 
-    # 4. Open Cloudflare tunnels for both ComfyUI (:8188) and Wan Studio (:7860)
+    # 4. Restart stale web/proxy servers & tunnels so Cell 5 re-run 100% loads the latest Python & UI code
+    print("[Wan Studio] Refreshing Wan Studio (:7860) & Unified Pro Studio (:6006) servers...", flush=True)
+    _stop_stale_processes([
+        "studio.server",
+        "run_studio.py",
+        "cloudflared tunnel",
+    ])
+
+    # Open fresh Cloudflare tunnels for ComfyUI (:8188) and Wan Studio (:7860)
     cf = ensure_cloudflared()
     comfy_public_url = start_tunnel(cf, 8188, "/content/cf_comfy.log")
     studio_public_url = start_tunnel(cf, 7860, "/content/cf_studio.log")
