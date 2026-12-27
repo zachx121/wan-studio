@@ -508,6 +508,9 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                     req_len = int(body.get("length", 124) or 0)
                     if req_len <= 0:
                         req_len = min(362, max(124, int(src_frames or 124)))
+                    extra_refs = body.get("extra_reference_images") or []
+                    if isinstance(extra_refs, str):
+                        extra_refs = [x.strip() for x in extra_refs.split(",") if x.strip()]
                     wf = workflows.build_minimax_h3_ref2va_workflow(
                         reference_image=ref_img,
                         driving_video=actual_vid,
@@ -524,6 +527,9 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                         seed=body.get("seed"),
                         loras=body.get("loras", []),
                         filename_prefix=body.get("filename_prefix", "minimax_h3/MiniMax_H3_Dance"),
+                        extra_reference_images=extra_refs,
+                        mode=body.get("mode", "character_swap"),
+                        use_charswap_lora=bool(body.get("use_charswap_lora", False)),
                     )
                     pack_id = "minimax_h3"
                     job_kind = "minimax_h3"

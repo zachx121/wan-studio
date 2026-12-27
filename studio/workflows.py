@@ -1075,11 +1075,18 @@ def build_minimax_h3_ref2va_workflow(
     loras: Optional[List[Dict[str, Any]]] = None,
     models: Optional[Dict[str, str]] = None,
     filename_prefix: str = "minimax_h3/MiniMax_H3_Ref2VA",
+    extra_reference_images: Optional[List[str]] = None,
+    mode: str = "character_swap",
+    use_charswap_lora: bool = False,
 ) -> Dict[str, Any]:
     """
     Build official ComfyUI native API workflow for MiniMax-H3 Ref2VA (Reference-to-Video-Audio, 24fps).
-    Supports LightX2V 8-step v1.1 768p Turbo LoRA, optional MiniMaxH3ContextWindows for long clips (>6.5s),
-    and seamless character-to-video choreography imitation via <Picture 1> + <Video 1>.
+    Supports:
+      - LightX2V 8-step v1.1 768p Turbo LoRA (+ optional akatz-ai Character-Swap v1.5 LoRA)
+      - Auto MiniMaxH3ContextWindows for long clips (>158 frames / >6.5s)
+      - mode="character_swap": seamless full-person dance choreography replacement via <Picture 1> + <Video 1>
+      - mode="outfit_tryon": multi-view (up to 9 reference images: front/side/back) garment-only virtual try-on
+        that strictly preserves the real dancer's face, hair, body proportions, stockings/shoes, and room
     """
     m = {**DEFAULT_MINIMAX_H3_MODELS, **(models or {})}
     actual_seed = _normalize_seed(seed)
@@ -1092,22 +1099,59 @@ def build_minimax_h3_ref2va_workflow(
     snapped_len = 5 + ((raw_len - 5 + 16) // 17) * 17
     dur_sec = round(snapped_len / 24.0, 3)
 
+    all_ref_imgs = [reference_image] + [
+        img.strip() for img in (extra_reference_images or []) if isinstance(img, str) and img.strip()
+    ]
+    all_ref_imgs = all_ref_imgs[:9]  # MiniMaxH3ReferenceToVideo supports up to 9 ref images
+
+    actual_mode = (mode or "character_swap").strip().lower()
     extra_desc = (positive_prompt or "").strip()
-    prompt_text = (
-        "subject_definitions:\n"
-        "<Subject 1> is the person in <Picture 1>, preserving their exact face, makeup, hairstyle, outfit, accessories, and body proportions.\n\n"
-        "integrated_multimodal_description:\n"
-        "[Shot 1] A realistic, sharp handheld smartphone full-body video matching the exact room environment, camera framing, lighting, timing, "
-        "and full-body dance choreography of <Video 1>. Replace the person in <Video 1> completely with <Subject 1> from <Picture 1>. "
-        "<Subject 1> faithfully mirrors every head movement, expression, shoulder sway, hip motion, footstep, and hand gesture from <Video 1> "
-        "with crisp fingers, natural physics, realistic fabric movement, and natural indoor shadows."
-        + (f" {extra_desc}" if extra_desc else "")
-        + "\n\noverall_soundscape:\nSynchronize cleanly to the upbeat rhythmic music from <Video 1>.\n\nnon_diegetic_music:\nOriginal music track from <Video 1>."
-    )
+
+    if actual_mode == "outfit_tryon":
+        pic_refs = ", ".join(f"<Picture {i + 1}>" for i in range(len(all_ref_imgs)))
+        view_hint = (
+            " (<Picture 1> shows the front view, <Picture 2> shows the side view, and <Picture 3> shows the back view)"
+            if len(all_ref_imgs) >= 3
+            else (" (<Picture 1> shows the front view and <Picture 2> shows the alternate angle)" if len(all_ref_imgs) == 2 else "")
+        )
+        prompt_text = (
+            "subject_definitions:\n"
+            f"<Outfit 1> is ONLY the clothing/garment design shown across {pic_refs}{view_hint}. "
+            "Replicate every fabric color, cut, collar, piping, button, badge, stripe pattern, and hem detail of <Outfit 1> faithfully "
+            "from every angle as the dancer moves or turns.\n"
+            "<Subject 1> is the EXACT SAME real dancer from <Video 1> — STRICTLY preserve her exact original face, facial structure, "
+            "makeup, expression, hairstyle, skin tone, height, slim body proportions, legs, original stockings/footwear, and personal identity.\n\n"
+            "integrated_multimodal_description:\n"
+            "[Shot 1] A realistic, sharp handheld smartphone full-body dance video keeping the exact room environment, camera framing, lighting, "
+            "timing, and full-body dance choreography of <Video 1>. "
+            "Keep <Subject 1>'s exact face, hair, head-to-body ratio, legs, shoes, and every movement completely unchanged from <Video 1>; "
+            "ONLY replace her clothing with <Outfit 1> fitted naturally onto her body with realistic cloth draping, crisp pattern continuity, "
+            "crisp fingers, and authentic indoor shadows."
+            + (f" {extra_desc}" if extra_desc else "")
+            + "\n\noverall_soundscape:\nSynchronize cleanly to the upbeat rhythmic music from <Video 1>.\n\nnon_diegetic_music:\nOriginal music track from <Video 1>."
+        )
+    else:
+        pic_refs = " and ".join(f"<Picture {i + 1}>" for i in range(len(all_ref_imgs)))
+        prompt_text = (
+            "subject_definitions:\n"
+            f"<Subject 1> is the person in {pic_refs}, preserving their exact face, makeup, hairstyle, outfit, accessories, and body proportions.\n\n"
+            "integrated_multimodal_description:\n"
+            "[Shot 1] A realistic, sharp handheld smartphone full-body video matching the exact room environment, camera framing, lighting, timing, "
+            "and full-body dance choreography of <Video 1>. Replace the person in <Video 1> completely with <Subject 1>. "
+            "<Subject 1> faithfully mirrors every head movement, expression, shoulder sway, hip motion, footstep, and hand gesture from <Video 1> "
+            "with crisp fingers, natural physics, realistic fabric movement, and natural indoor shadows."
+            + (f" {extra_desc}" if extra_desc else "")
+            + "\n\noverall_soundscape:\nSynchronize cleanly to the upbeat rhythmic music from <Video 1>.\n\nnon_diegetic_music:\nOriginal music track from <Video 1>."
+        )
 
     active_loras: List[Dict[str, Any]] = []
     if use_turbo:
         active_loras.append({"name": m["turbo_lora"], "strength": 1.0})
+    if use_charswap_lora and actual_mode != "outfit_tryon":
+        cswap_name = m.get("charswap_lora", "h3_character_swap_v1.5.safetensors")
+        already_in = any((it.get("name") or "") == cswap_name for it in (loras or []))
+        if not already_in and (MODELS_DIR / "loras" / cswap_name).is_file():
+            active_loras.append({"name": cswap_name, "strength": 1.0})
     active_loras.extend(loras or [])
 
     wf: Dict[str, Any] = {
@@ -1115,13 +1159,19 @@ def build_minimax_h3_ref2va_workflow(
         "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": m["text_encoder"], "type": "minimax", "device": "default"}},
         "3": {"class_type": "VAELoader", "inputs": {"vae_name": m["video_vae"]}},
         "4": {"class_type": "VAELoader", "inputs": {"vae_name": m["audio_vae"]}},
-        "10": {"class_type": "LoadImage", "inputs": {"image": reference_image}},
+        "10": {"class_type": "LoadImage", "inputs": {"image": all_ref_imgs[0]}},
         "11": {"class_type": "LoadVideo", "inputs": {"file": driving_video}},
         "12": {"class_type": "GetVideoComponents", "inputs": {"video": ["11", 0]}},
         "13": {"class_type": "ImageFromBatch", "inputs": {"image": ["12", 0], "batch_index": 0, "length": snapped_len}},
         "14": {"class_type": "ImageScale", "inputs": {"image": ["13", 0], "upscale_method": "area", "width": w, "height": h, "crop": "center"}},
         "15": {"class_type": "TrimAudioDuration", "inputs": {"audio": ["12", 1], "start_index": 0.0, "duration": dur_sec}},
     }
+
+    ref_img_inputs: Dict[str, Any] = {"ref_images.ref_image_0": ["10", 0]}
+    for idx, extra_img in enumerate(all_ref_imgs[1:], start=1):
+        node_id = str(40 + idx)
+        wf[node_id] = {"class_type": "LoadImage", "inputs": {"image": extra_img}}
+        ref_img_inputs[f"ref_images.ref_image_{idx}"] = [node_id, 0]
 
     model_ref, _ = _attach_lora_chain(wf, 100, ["1", 0], active_loras)
     wf["6"] = {
@@ -1157,7 +1207,7 @@ def build_minimax_h3_ref2va_workflow(
             "height": h,
             "length": snapped_len,
             "ref_image_size": "match",
-            "ref_images.ref_image_0": ["10", 0],
+            **ref_img_inputs,
             "ref_videos.ref_video_0": ["14", 0],
             "ref_video_audios.ref_video_audio_0": ["15", 0],
         },

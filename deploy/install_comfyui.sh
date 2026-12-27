@@ -139,6 +139,8 @@ if [[ ",$(echo "$PRESET" | tr '[:upper:]' '[:lower:]' | tr -d ' ')," == *",minim
      "$MODELS_DIR/vae/minimax_h3_audio_vae_fp32.safetensors"
   dl "https://huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/main/minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors" \
      "$MODELS_DIR/loras/minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors"
+  dl "https://huggingface.co/akatz-ai/MiniMax-H3-Character-Swap-LoRA/resolve/main/h3_character_swap_v1.5.safetensors" \
+     "$MODELS_DIR/loras/h3_character_swap_v1.5.safetensors"
 fi
 
 # Legacy Wan 2.2 Animate v1 (only downloaded if explicitly named, not pulled by `all` to save ~18GB disk)

@@ -287,6 +287,13 @@ MODEL_PACKS = {
                 "url": "https://huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/main/minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors",
                 "size_gb": 1.82,
             },
+            {
+                "subdir": "loras",
+                "filename": "h3_character_swap_v1.5.safetensors",
+                "url": "https://huggingface.co/akatz-ai/MiniMax-H3-Character-Swap-LoRA/resolve/main/h3_character_swap_v1.5.safetensors",
+                "size_gb": 0.15,
+                "optional": True,
+            },
         ],
     },
 }
@@ -340,4 +347,5 @@ DEFAULT_MINIMAX_H3_MODELS = {
     "video_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
     "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
     "turbo_lora": "minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors",
+    "charswap_lora": "h3_character_swap_v1.5.safetensors",
 }
