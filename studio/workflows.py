@@ -9,6 +9,7 @@ from .config import (
     DEFAULT_SCAIL2_MODELS,
     DEFAULT_WAN_ANIMATE_MODELS,
     DEFAULT_WAN_MODELS,
+    MODELS_DIR,
 )
 
 
