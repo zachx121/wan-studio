@@ -330,23 +330,67 @@ def setup_roop_environment():
                 print(f"[Wan Studio] Retry {fname} ({e})", flush=True)
 
 
-def start_tunnel(cloudflared_bin: str, port: int, log_path: str) -> str:
-    subprocess.Popen(
-        [cloudflared_bin, "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"],
-        stdout=open(log_path, "w"),
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
+def start_tunnel(
+    cloudflared_bin: str,
+    port: int,
+    log_path: str,
+    retries: int = 3,
+    timeout_sec: float = 25.0,
+) -> str:
+    """Start a Cloudflare Quick Tunnel with retry + backoff against 429 burst limits."""
     pattern = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
-    for _ in range(40):
-        time.sleep(0.5)
+    for attempt in range(1, max(1, retries) + 1):
+        log_file = open(log_path, "w")
+        proc = subprocess.Popen(
+            [cloudflared_bin, "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"],
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        deadline = time.monotonic() + timeout_sec
+        while time.monotonic() < deadline:
+            time.sleep(0.5)
+            try:
+                txt = Path(log_path).read_text(errors="ignore")
+                m = pattern.search(txt)
+                if m:
+                    return m.group(0)
+            except Exception:
+                pass
+            if proc.poll() is not None:
+                break
+
+        # Failed / timed out on this attempt: log reason, kill stale proc, backoff & retry
+        err_tail = ""
         try:
-            txt = Path(log_path).read_text(errors="ignore")
-            m = pattern.search(txt)
-            if m:
-                return m.group(0)
+            lines = [ln.strip() for ln in Path(log_path).read_text(errors="ignore").splitlines() if ln.strip()]
+            err_tail = " | ".join(lines[-2:])[:220]
         except Exception:
             pass
+        try:
+            proc.terminate()
+            proc.wait(timeout=3)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        try:
+            log_file.close()
+        except Exception:
+            pass
+        if attempt < retries:
+            backoff = min(12, 3 * attempt)
+            print(
+                f"[Wan Studio] Quick Tunnel :{port} attempt {attempt}/{retries} failed ({err_tail or 'timeout'}); retrying in {backoff}s...",
+                flush=True,
+            )
+            time.sleep(backoff)
+        else:
+            print(
+                f"[Wan Studio] WARNING: Quick Tunnel :{port} failed after {retries} attempts ({err_tail or 'timeout'}).",
+                flush=True,
+            )
     return f"http://127.0.0.1:{port}"
 
 
@@ -424,10 +468,12 @@ def main():
         "cloudflared tunnel",
     ])
 
-    # Open fresh Cloudflare tunnels for ComfyUI (:8188) and Wan Studio (:7860)
+    # Open ComfyUI tunnel first (passed into :7860 for the "专业模式 · ComfyUI" link).
+    # When UNIFIED_ROOP_UI=1, reserve the 2nd Quick Tunnel for Unified Pro Studio (:6006) instead of burning
+    # a 3rd burst tunnel on standalone :7860 (avoids Cloudflare trycloudflare.com per-IP 429 rate-limits).
     cf = ensure_cloudflared()
-    comfy_public_url = start_tunnel(cf, 8188, "/content/cf_comfy.log")
-    studio_public_url = start_tunnel(cf, 7860, "/content/cf_studio.log")
+    comfy_public_url = start_tunnel(cf, 8188, "/content/cf_comfy.log", retries=3)
+    studio_public_url = f"http://127.0.0.1:7860"
 
     # 5. Start Wan Studio (:7860)
     env["COMFYUI_API_URL"] = "http://127.0.0.1:8188"
@@ -492,14 +538,28 @@ def main():
                 except Exception:
                     pass
             if unified_ready:
-                unified_public_url = start_tunnel(cf, 6006, "/content/cf_unified.log")
+                time.sleep(1.5)  # brief spacing to avoid trycloudflare burst rate-limit
+                unified_public_url = start_tunnel(cf, 6006, "/content/cf_unified.log", retries=4)
         except Exception as e:
             print(f"[Wan Studio] Unified frontend skipped ({e}); fallback to standalone Wan Studio.", flush=True)
+
+    # Open standalone :7860 public tunnel only if Unified UI is off/failed or explicitly requested
+    need_standalone_tunnel = (
+        not UNIFIED_ROOP_UI
+        or not unified_public_url.startswith("https://")
+        or os.environ.get("EXPOSE_STANDALONE_WAN_TUNNEL", "0") == "1"
+    )
+    if need_standalone_tunnel:
+        time.sleep(1.5)
+        studio_public_url = start_tunnel(cf, 7860, "/content/cf_studio.log", retries=3)
 
     print("=" * 64, flush=True)
     if unified_public_url:
         print(f"  Unified Pro Studio: {unified_public_url} ({'READY' if unified_ready else 'STARTING'})", flush=True)
-    print(f"  Wan Studio URL:     {studio_public_url} ({'READY' if studio_ready else 'STARTING'})", flush=True)
+    if studio_public_url.startswith("https://"):
+        print(f"  Wan Studio URL:     {studio_public_url} ({'READY' if studio_ready else 'STARTING'})", flush=True)
+    else:
+        print(f"  Wan Studio Backend: {studio_public_url} ({'READY' if studio_ready else 'STARTING'}, via Unified Studio)", flush=True)
     print(f"  ComfyUI Canvas URL: {comfy_public_url} ({'READY' if comfy_ready else 'STARTING'})", flush=True)
     print(f"  Storage Mode:       {MODEL_STORAGE_MODE} (source={LOCAL_MODEL_SOURCE})", flush=True)
     print(f"  Drive Cache:        {DRIVE_CACHE if drive_mounted() else 'disabled'}", flush=True)
