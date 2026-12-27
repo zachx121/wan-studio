@@ -11,7 +11,22 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-from . import assets, comfy_client, config, downloader, lora_inspector, telemetry, wan_jobs, workflows
+from . import assets, comfy_client, comfy_ws, config, downloader, eta_estimator, lora_inspector, telemetry, wan_jobs, workflows
+
+ws_listener = comfy_ws.ComfyWSListener(on_event=wan_jobs.tracker.on_comfy_event)
+
+
+def _current_gpu_name() -> str:
+    g = telemetry.monitor.gpu_name
+    if g and "No NVIDIA" not in g:
+        return g
+    try:
+        h = comfy_client.client.health()
+        if h.get("device_name"):
+            return str(h["device_name"])
+    except Exception:
+        pass
+    return g or ""
 
 
 def _prepare_animate_driving_video(video_name: str, target_fps: int = 16) -> Tuple[str, Optional[int]]:
@@ -257,17 +272,31 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 packs_ready = {}
                 for pid in config.MODEL_PACKS:
                     packs_ready[pid] = len(downloader.downloader.missing_pack_files(pid, include_optional=False)) == 0
+                gpu_name = health.get("device_name") or telemetry.monitor.gpu_name
+                cal_info = eta_estimator.estimator.calibration_snapshot(gpu_name=gpu_name)
                 return self._send_json(
                     {
                         "ok": True,
                         "online": bool(health.get("online")),
+                        "ws_connected": bool(ws_listener.connected),
                         "comfy_public_url": config.COMFYUI_PUBLIC_URL,
                         "models_ready": packs_ready,
-                        "gpu_name": health.get("device_name") or telemetry.monitor.gpu_name,
+                        "gpu_name": gpu_name,
+                        "gpu_tier": cal_info["gpu_tier"],
+                        "gpu_factor": cal_info["gpu_factor"],
+                        "eta_calibration": cal_info,
                         "running": health.get("running", 0),
                         "pending": health.get("pending", 0),
                     }
                 )
+
+            if path in ("/api/estimate", "/api/wan/estimate"):
+                params = {k: v[0] for k, v in qs.items() if v}
+                for bk in ("use_lightning", "auto_face_lock", "preserve_makeup"):
+                    if bk in params:
+                        params[bk] = str(params[bk]).lower() in ("1", "true", "yes")
+                kind = params.get("kind") or params.get("mode") or "minimax_h3"
+                return self._send_json(eta_estimator.estimator.estimate(kind, params, gpu_name=_current_gpu_name()))
 
             if path == "/api/wan/loras":
                 return self._send_json({"ok": True, "items": lora_inspector.list_enriched_loras()})
@@ -393,6 +422,10 @@ class WanStudioHandler(BaseHTTPRequestHandler):
 
             body = self._read_json()
 
+            if path in ("/api/estimate", "/api/wan/estimate"):
+                kind = body.get("kind") or body.get("engine") or "minimax_h3"
+                return self._send_json(eta_estimator.estimator.estimate(kind, body, gpu_name=_current_gpu_name()))
+
             if path in ("/api/use-asset", "/api/wan/use-asset"):
                 res = comfy_client.client.copy_asset_to_comfy_input(body["category"], body["rel_path"])
                 if path.startswith("/api/wan/") and res.get("url", "").startswith("/api/media/"):
@@ -443,9 +476,21 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                         "params": f"{int(body.get('width', 896))}×{int(body.get('height', 1152))} · {'4步加速' if body.get('use_lightning', True) else '标准采样'}",
                         "prompt": (body.get("prompt") or "").strip()[:180],
                     }
+                    gpu_name = _current_gpu_name()
+                    t2i_est_params = {
+                        "width": int(body.get("width", 896)),
+                        "height": int(body.get("height", 1152)),
+                        "use_lightning": bool(body.get("use_lightning", True)),
+                        "steps": body.get("steps"),
+                        "batch_size": int(body.get("batch_size", 1)),
+                    }
+                    t2i_est = eta_estimator.estimator.estimate("qwen_t2i", t2i_est_params, gpu_name=gpu_name)
+                    res["est_sec"] = t2i_est["est_sec"]
+                    res["est_text"] = t2i_est["est_text"]
                     wan_jobs.tracker.register_generation(
                         res["prompt_id"], "qwen_t2i", "Qwen_T2I.png", engine="Qwen-Image",
                         summary=t2i_summary, detail=t2i_detail,
+                        workflow=wf, est_sec=t2i_est["est_sec"], est_params=t2i_est_params, gpu_name=gpu_name,
                     )
                 res["workflow"] = wf
                 return self._send_json(res, status=200 if res.get("ok") else 502)
@@ -511,9 +556,22 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                         "params": f"{int(body.get('width', 896))}×{int(body.get('height', 1152))}" + (f" · {' / '.join(flags)}" if flags else ""),
                         "prompt": (body.get("prompt") or "").strip()[:180],
                     }
+                    gpu_name = _current_gpu_name()
+                    edit_est_params = {
+                        "width": int(body.get("width", 896)),
+                        "height": int(body.get("height", 1152)),
+                        "use_lightning": bool(body.get("use_lightning", True)),
+                        "steps": body.get("steps"),
+                        "auto_face_lock": bool(body.get("auto_face_lock", False)),
+                        "preserve_makeup": bool(body.get("preserve_makeup", False)),
+                    }
+                    edit_est = eta_estimator.estimator.estimate("qwen_edit", edit_est_params, gpu_name=gpu_name)
+                    res["est_sec"] = edit_est["est_sec"]
+                    res["est_text"] = edit_est["est_text"]
                     wan_jobs.tracker.register_generation(
                         res["prompt_id"], "qwen_edit", "Qwen_Edit.png", engine="Qwen-Image-Edit",
                         summary=edit_summary, detail=edit_detail,
+                        workflow=wf, est_sec=edit_est["est_sec"], est_params=edit_est_params, gpu_name=gpu_name,
                     )
                 res["workflow"] = wf
                 return self._send_json(res, status=200 if res.get("ok") else 502)
@@ -574,9 +632,21 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                         "params": f"{int(body.get('width', 832))}×{int(body.get('height', 480))} · {int(body.get('length', 81))}帧 · {'4步加速' if body.get('use_lightning', True) else '标准采样'}",
                         "prompt": (body.get("prompt") or "").strip()[:180],
                     }
+                    gpu_name = _current_gpu_name()
+                    i2v_est_params = {
+                        "width": int(body.get("width", 832)),
+                        "height": int(body.get("height", 480)),
+                        "length": int(body.get("length", 81)),
+                        "use_lightning": bool(body.get("use_lightning", True)),
+                        "steps": body.get("steps"),
+                    }
+                    i2v_est = eta_estimator.estimator.estimate(kind, i2v_est_params, gpu_name=gpu_name)
+                    res["est_sec"] = i2v_est["est_sec"]
+                    res["est_text"] = i2v_est["est_text"]
                     wan_jobs.tracker.register_generation(
                         res["prompt_id"], kind, fname, engine="Wan 2.2",
                         summary=i2v_summary, detail=i2v_detail,
+                        workflow=wf, est_sec=i2v_est["est_sec"], est_params=i2v_est_params, gpu_name=gpu_name,
                     )
                 res["workflow"] = wf
                 return self._send_json(res, status=200 if res.get("ok") else 502)
@@ -768,9 +838,22 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                         "params": " · ".join(p_parts),
                         "prompt": (body.get("prompt") or "").strip()[:180],
                     }
+                    gpu_name = _current_gpu_name()
+                    anim_est_params = {
+                        "width": int(body.get("width", 576)),
+                        "height": int(body.get("height", 1024)),
+                        "duration_sec": dur_sec_val,
+                        "length": req_len if engine == "minimax_h3" else int(body.get("length", 81)),
+                        "use_lightning": bool(body.get("use_lightning", True)),
+                        "steps": body.get("steps"),
+                    }
+                    anim_est = eta_estimator.estimator.estimate(job_kind, anim_est_params, gpu_name=gpu_name)
+                    res["est_sec"] = anim_est["est_sec"]
+                    res["est_text"] = anim_est["est_text"]
                     wan_jobs.tracker.register_generation(
                         res["prompt_id"], job_kind, job_fname, engine=job_engine,
                         summary=anim_summary, detail=anim_detail,
+                        workflow=wf, est_sec=anim_est["est_sec"], est_params=anim_est_params, gpu_name=gpu_name,
                     )
                 res["workflow"] = wf
                 return self._send_json(res, status=200 if res.get("ok") else 502)
@@ -884,6 +967,7 @@ class WanStudioHandler(BaseHTTPRequestHandler):
 
 def main():
     telemetry.monitor.start()
+    ws_listener.start()
     server = ThreadingHTTPServer((config.STUDIO_HOST, config.STUDIO_PORT), WanStudioHandler)
     print(f"[Wan Studio] Listening on http://{config.STUDIO_HOST}:{config.STUDIO_PORT}", flush=True)
     print(f"[Wan Studio] ComfyUI API: {config.COMFYUI_API_URL} | Public Canvas: {config.COMFYUI_PUBLIC_URL}", flush=True)

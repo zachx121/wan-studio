@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from .comfy_ws import COMFY_CLIENT_ID
 from .config import COMFYUI_API_URL, COMFYUI_DIR, INPUTS_DIR, MODELS_DIR, OUTPUTS_DIR
 
 
@@ -134,7 +135,7 @@ class ComfyClient:
         return self.upload_image(src.read_bytes(), src.name, archive=(category != "inputs"))
 
     def queue_prompt(self, workflow: Dict[str, Any], client_id: Optional[str] = None) -> Dict[str, Any]:
-        cid = client_id or f"wan-studio-{uuid.uuid4().hex[:8]}"
+        cid = client_id or COMFY_CLIENT_ID
         payload = {"prompt": workflow, "client_id": cid}
         try:
             res = self._request_json("/prompt", method="POST", payload=payload, timeout=15)
