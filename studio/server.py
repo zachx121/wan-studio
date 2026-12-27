@@ -496,18 +496,40 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 elif raw_engine in ("scail2", "minimax_h3", "h3", "wan22_animate"):
                     engine = "minimax_h3" if raw_engine == "h3" else raw_engine
                 else:
-                    # Default to SCAIL-2 (2026 next-gen); fall back to wan22_animate only if legacy pack is installed and scail2 is not
+                    # Default to MiniMax-H3 (2026 flagship); fall back only if another pack is installed and h3 is not
+                    has_h3 = len(downloader.downloader.missing_pack_files("minimax_h3", include_optional=False)) == 0
                     has_scail2 = len(downloader.downloader.missing_pack_files("scail2", include_optional=False)) == 0
                     has_legacy = len(downloader.downloader.missing_pack_files("wan22_animate", include_optional=False)) == 0
-                    engine = "wan22_animate" if (has_legacy and not has_scail2) else "scail2"
+                    if has_h3:
+                        engine = "minimax_h3"
+                    elif has_scail2:
+                        engine = "scail2"
+                    elif has_legacy:
+                        engine = "wan22_animate"
+                    else:
+                        engine = "minimax_h3"
+
+                raw_dur = body.get("duration_sec")
+                dur_sec_val = None
+                if raw_dur is not None and str(raw_dur).strip() != "":
+                    try:
+                        dur_sec_val = float(raw_dur)
+                    except (TypeError, ValueError):
+                        dur_sec_val = None
 
                 dry_run = bool(body.get("dry_run"))
                 if engine == "minimax_h3":
                     target_fps = 24
                     actual_vid, src_frames = (drv_vid, body.get("source_frame_count")) if dry_run else _prepare_animate_driving_video(drv_vid, target_fps=target_fps)
-                    req_len = int(body.get("length", 124) or 0)
-                    if req_len <= 0:
-                        req_len = min(362, max(124, int(src_frames or 124)))
+                    if dur_sec_val is not None:
+                        if dur_sec_val <= 0:
+                            req_len = min(362, max(22, int(src_frames or 124)))
+                        else:
+                            req_len = min(362, max(22, int(round(dur_sec_val * target_fps))))
+                    else:
+                        req_len = int(body.get("length", 0) or 0)
+                        if req_len <= 0:
+                            req_len = min(362, max(22, int(src_frames or 124)))
                     extra_refs = body.get("extra_reference_images") or []
                     if isinstance(extra_refs, str):
                         extra_refs = [x.strip() for x in extra_refs.split(",") if x.strip()]
@@ -538,6 +560,7 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 elif engine == "scail2":
                     target_fps = int(body.get("fps", 16))
                     actual_vid, src_frames = (drv_vid, body.get("source_frame_count")) if dry_run else _prepare_animate_driving_video(drv_vid, target_fps=target_fps)
+                    scail_len = (0 if dur_sec_val <= 0 else int(round(dur_sec_val * target_fps))) if dur_sec_val is not None else int(body.get("length", 81))
                     qpreset = (body.get("quality_preset") or ("sweetspot" if bool(body.get("use_lightning", True)) else "hq")).strip().lower()
                     wf = workflows.build_scail2_workflow(
                         reference_image=ref_img,
@@ -546,7 +569,7 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                         negative_prompt=body.get("negative_prompt", ""),
                         width=int(body.get("width", 576)),
                         height=int(body.get("height", 1024)),
-                        length=int(body.get("length", 81)),
+                        length=scail_len,
                         fps=target_fps,
                         quality_preset=qpreset,
                         replacement_mode=bool(body.get("replacement_mode", True)),
@@ -566,6 +589,7 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 else:
                     target_fps = int(body.get("fps", 16))
                     actual_vid, src_frames = (drv_vid, body.get("source_frame_count")) if dry_run else _prepare_animate_driving_video(drv_vid, target_fps=target_fps)
+                    wan_len = (0 if dur_sec_val <= 0 else int(round(dur_sec_val * target_fps))) if dur_sec_val is not None else int(body.get("length", 77))
                     wf = workflows.build_wan22_animate_workflow(
                         reference_image=ref_img,
                         driving_video=actual_vid,
@@ -573,7 +597,7 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                         negative_prompt=body.get("negative_prompt", ""),
                         width=int(body.get("width", 480)),
                         height=int(body.get("height", 832)),
-                        length=int(body.get("length", 77)),
+                        length=wan_len,
                         fps=target_fps,
                         use_lightning=bool(body.get("use_lightning", True)),
                         use_relight=bool(body.get("use_relight", False)),

@@ -108,7 +108,8 @@ if has_preset "edit"; then
      "$MODELS_DIR/loras/qwen-image-edit-plus-nsfw-lora.safetensors"
 fi
 
-if has_preset "scail2"; then
+# Opt-in SCAIL-2 14B (~29GB; explicitly specify `scail2` — retired from default `all` in favor of MiniMax-H3)
+if [[ ",$(echo "$PRESET" | tr '[:upper:]' '[:lower:]' | tr -d ' ')," == *",scail2,"* ]]; then
   echo "[Wan Studio] Downloading SCAIL-2 14B FP8 + DPO LoRA + SAM 3.1 + LightX2V (2026 Motion Transfer)..."
   dl "https://huggingface.co/Comfy-Org/SCAIL-2/resolve/main/diffusion_models/wan2.1_14B_SCAIL_2_fp8_scaled.safetensors" \
      "$MODELS_DIR/diffusion_models/wan2.1_14B_SCAIL_2_fp8_scaled.safetensors"
@@ -126,8 +127,8 @@ if has_preset "scail2"; then
      "$MODELS_DIR/loras/lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors"
 fi
 
-# Opt-in MiniMax-H3 Ref2VA 33B (~39GB; explicitly specify `minimax_h3` or `h3` so `all` stays lean on disk)
-if [[ ",$(echo "$PRESET" | tr '[:upper:]' '[:lower:]' | tr -d ' ')," == *",minimax_h3,"* || ",$(echo "$PRESET" | tr '[:upper:]' '[:lower:]' | tr -d ' ')," == *",h3,"* ]]; then
+# MiniMax-H3 Ref2VA 33B (~39GB; flagship motion transfer & multi-view outfit try-on, included in `all` or `h3`/`minimax_h3`)
+if has_preset "h3" || has_preset "minimax_h3"; then
   echo "[Wan Studio] Downloading MiniMax-H3 Ref2VA (int8_convrot) + Qwen3-VL NVFP4 + VAEs + LightX2V 8-step v1.1 Turbo..."
   dl "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors" \
      "$MODELS_DIR/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors"
