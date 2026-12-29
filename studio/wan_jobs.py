@@ -97,14 +97,32 @@ class WanJobTracker:
                 "step_times": {},
             }
 
-    def mark_cancelled(self, job_id: str):
+    def get_job_status_local(self, job_id: str) -> Optional[str]:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return str(job["status"]) if job else None
+
+    def mark_cancelled(self, job_id: str, progress_text: str = "已取消"):
         with self._lock:
             if job_id in self._jobs:
                 job = self._jobs[job_id]
                 job["status"] = "cancelled"
                 job["phase"] = "cancelled"
-                job["progress"] = "已取消"
+                job["progress"] = progress_text
                 job["finished_at"] = time.time()
+
+    def cancel_all_pending(self) -> int:
+        now = time.time()
+        cnt = 0
+        with self._lock:
+            for job in self._jobs.values():
+                if job.get("status") == "pending":
+                    job["status"] = "cancelled"
+                    job["phase"] = "cancelled"
+                    job["progress"] = "已批量取消"
+                    job["finished_at"] = now
+                    cnt += 1
+        return cnt
 
     def on_comfy_event(self, msg: Dict[str, Any]) -> None:
         """Ingest real-time ComfyUI WebSocket events (execution_start / executing / progress / progress_state)."""
@@ -423,6 +441,7 @@ class WanJobTracker:
                         "summary": job.get("summary", ""),
                         "detail": job.get("detail") or {},
                         "created_at": job["created_at"],
+                        "finished_at": job.get("finished_at"),
                     }
                 )
 
@@ -468,6 +487,7 @@ class WanJobTracker:
                         "params": f"{d.get('subdir', 'loras')} · {prog}",
                     },
                     "created_at": d["created_at"],
+                    "finished_at": d.get("finished_at") if status in ("done", "failed") else None,
                 }
             )
 

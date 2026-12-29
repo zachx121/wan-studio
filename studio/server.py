@@ -968,11 +968,32 @@ class WanStudioHandler(BaseHTTPRequestHandler):
                 )
 
             if path == "/api/wan/jobs/cancel":
-                jid = body.get("job_id", "")
+                jid = str(body.get("job_id") or "").strip()
+                if not jid:
+                    res = comfy_client.client.interrupt()
+                    return self._send_json({"ok": True, "action": "interrupted", "message": "已请求中止当前 AI 任务", "comfy": res})
+                local_st = wan_jobs.tracker.get_job_status_local(jid)
+                if local_st in ("done", "failed", "cancelled"):
+                    return self._send_json({"ok": True, "action": "noop", "message": f"任务 {jid[:8]} 已结束"})
+                live_st = comfy_client.client.get_job_status(jid).get("state")
+                if live_st == "queued" or (local_st == "pending" and live_st != "running"):
+                    res = comfy_client.client.delete_queued_prompt(jid)
+                    wan_jobs.tracker.mark_cancelled(jid, progress_text="已取消排队")
+                    return self._send_json(
+                        {"ok": True, "action": "deleted_from_queue", "message": f"已取消排队任务 {jid[:8]}", "comfy": res}
+                    )
+                if live_st in ("completed", "error"):
+                    return self._send_json({"ok": True, "action": "noop", "message": f"任务 {jid[:8]} 已结束"})
                 res = comfy_client.client.interrupt()
-                if jid:
-                    wan_jobs.tracker.mark_cancelled(jid)
-                return self._send_json({"ok": True, "comfy": res})
+                wan_jobs.tracker.mark_cancelled(jid, progress_text="已中止")
+                return self._send_json(
+                    {"ok": True, "action": "interrupted", "message": f"已中止执行中任务 {jid[:8]}", "comfy": res}
+                )
+
+            if path == "/api/wan/jobs/cancel-pending":
+                comfy_res = comfy_client.client.clear_pending_queue()
+                cnt = wan_jobs.tracker.cancel_all_pending()
+                return self._send_json({"ok": True, "cancelled": cnt, "comfy": comfy_res})
 
             if path == "/api/wan/jobs/clear-finished":
                 cleared = wan_jobs.tracker.clear_finished()

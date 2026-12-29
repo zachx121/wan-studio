@@ -184,9 +184,11 @@ def setup_storage():
 
     # Persist outputs & inputs in Google Drive; keep ALL model weights (including multi-GB Turbo/Lightning LoRAs)
     # on fast local Colab NVMe SSD so ComfyUI loads models & switches LoRAs at ~3 GB/s instead of 35 MB/s FUSE!
+    # In Unified Pro Studio mode, share BOTH outputs/wan AND inputs with roop_cache so 资产库 sees all media seamlessly.
     wan_outputs_dir = (ROOP_DRIVE_CACHE / "outputs" / "wan") if UNIFIED_ROOP_UI else (DRIVE_CACHE / "outputs")
+    wan_inputs_dir = (ROOP_DRIVE_CACHE / "inputs") if UNIFIED_ROOP_UI else (DRIVE_CACHE / "inputs")
     _link_dir(COMFYUI_DIR / "output", wan_outputs_dir)
-    _link_dir(COMFYUI_DIR / "input", DRIVE_CACHE / "inputs")
+    _link_dir(COMFYUI_DIR / "input", wan_inputs_dir)
 
     if MODEL_STORAGE_MODE == "drive_symlink":
         for msub in PERSIST_MODEL_SUBDIRS + LARGE_MODEL_SUBDIRS:

@@ -153,6 +153,24 @@ class ComfyClient:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
+    def delete_queued_prompt(self, prompt_id: str) -> Dict[str, Any]:
+        """Remove a specific pending prompt from ComfyUI's queue without interrupting the active job."""
+        if not prompt_id:
+            return {"ok": False, "error": "Missing prompt_id"}
+        try:
+            self._request_json("/queue", method="POST", payload={"delete": [str(prompt_id)]}, timeout=5)
+            return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def clear_pending_queue(self) -> Dict[str, Any]:
+        """Clear all pending (queued) prompts in ComfyUI without interrupting the currently running job."""
+        try:
+            self._request_json("/queue", method="POST", payload={"clear": True}, timeout=5)
+            return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
     def get_job_status(self, prompt_id: str) -> Dict[str, Any]:
         # 1. Check history first
         try:
